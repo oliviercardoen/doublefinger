@@ -279,6 +279,22 @@ class TestMergeUnavailable(unittest.TestCase):
         record_unavailable(manifest, url, reason)
         save_manifest(directory, manifest)
 
+    def test_duplicate_records_survive_a_merge(self):
+        from manifest import load_manifest, record_duplicate, record_page, save_manifest
+        from merge import merge_outputs
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source, dest = Path(tmpdir) / "a", Path(tmpdir) / "b"
+            source.mkdir()
+            (source / "x.md").write_text("x", encoding="utf-8")
+            manifest = load_manifest(source)
+            record_page(manifest, "https://example.com/x", "x.md", "x", [])
+            record_duplicate(manifest, "https://example.com/y", "https://example.com/x")
+            save_manifest(source, manifest)
+            merge_outputs([source], dest)
+            entry = load_manifest(dest)["duplicates"]["https://example.com/y"]
+            self.assertEqual(entry["duplicate_of"], "https://example.com/x")
+
     def test_unavailable_entries_survive_a_merge(self):
         from manifest import load_manifest, unavailable_entry
         from merge import merge_outputs

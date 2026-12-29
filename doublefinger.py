@@ -16,6 +16,7 @@ Usage::
 
 import argparse
 import asyncio
+import re
 import sys
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from merge import merge_outputs, resolve_output_dir
 from outputs import derive_output_name, ensure_output_dir, list_outputs
 from youtube import OUTPUT_DIR_NAME as YOUTUBE_DIR_NAME, save_youtube
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 
 def cmd_crawl(args: argparse.Namespace, cfg: dict) -> None:
@@ -68,6 +69,8 @@ def cmd_crawl(args: argparse.Namespace, cfg: dict) -> None:
             no_cache=args.no_cache,
             wait=args.wait,
             resume=not args.force,
+            exclude=args.exclude,
+            lang=args.lang,
         )
     )
 
@@ -83,7 +86,8 @@ def cmd_youtube(args: argparse.Namespace, cfg: dict) -> None:
 
     ``--max-pages`` caps the number of videos fetched from a playlist.
     Flags that only make sense for crawling a site (``--match``,
-    ``--browser``, ``--no-cache``, ``--wait``) are ignored, with a notice.
+    ``--exclude``, ``--lang``, ``--browser``, ``--no-cache``, ``--wait``)
+    are ignored, with a notice.
 
     Exits with status 1 when a video of a playlist could not be saved.
 
@@ -95,6 +99,8 @@ def cmd_youtube(args: argparse.Namespace, cfg: dict) -> None:
         flag
         for flag, used in (
             ("--match", args.match),
+            ("--exclude", args.exclude),
+            ("--lang", args.lang),
             ("--browser", args.browser),
             ("--no-cache", args.no_cache),
             ("--wait", args.wait),
@@ -216,6 +222,19 @@ def _non_negative_int(value: str) -> int:
     return ivalue
 
 
+def _language(value: str) -> str:
+    """Argparse type function for a language such as ``en`` or ``pt-BR``.
+
+    Raises:
+        argparse.ArgumentTypeError: If ``value`` is not a language code.
+    """
+    if not re.fullmatch(r"[A-Za-z]{2}([-_]([A-Za-z]{2}|[A-Za-z]{4}|[0-9]{3}))?", value):
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a language code (expected e.g. en or pt-br)"
+        )
+    return value.lower().replace("_", "-")
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build and return the top-level argument parser.
 
@@ -244,6 +263,22 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     crawl_p.add_argument("--match", help="URL glob pattern to follow links")
+    crawl_p.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="URL glob pattern never to crawl. Can be given several times",
+    )
+    crawl_p.add_argument(
+        "--lang",
+        type=_language,
+        metavar="CODE",
+        help=(
+            "Keep one language (e.g. en): skip URLs that name another one, "
+            "such as /fr/ or ?lang=de"
+        ),
+    )
     crawl_p.add_argument("--max-pages", type=int, default=None, dest="max_pages",
                          help="Maximum number of pages to crawl (0 = unlimited)")
     crawl_p.add_argument("--output-dir", dest="output_dir",

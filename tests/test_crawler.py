@@ -173,12 +173,12 @@ class TestWaitCli(unittest.TestCase):
             self._parse(["crawl", "https://example.com", "--wait", "-1"])
 
 
-def _page(url, links=(), markdown="# Page"):
-    """Build a mock Crawl4AI result for one page."""
+def _page(url, links=(), markdown=None):
+    """Build a mock Crawl4AI result for one page, with its own text by default."""
     result = MagicMock()
     result.success = True
     result.url = url
-    result.markdown = markdown
+    result.markdown = f"# Page {url}" if markdown is None else markdown
     result.links = {"internal": [{"href": href} for href in links]}
     return result
 
@@ -353,6 +353,162 @@ class TestCrawlerResume(unittest.TestCase):
             # The seed's self-link is in scope and recorded once; the crawl
             # loop de-duplicates it against `visited` rather than dropping it.
             self.assertEqual(pages[SEED]["links"], [API, SEED])
+
+
+class TestExcludeAndLang(unittest.TestCase):
+    """--exclude and --lang keep URLs out of the crawl."""
+
+    def _crawl(self, links, **kwargs):
+        import tempfile
+        from pathlib import Path
+
+        site = {SEED: _page(SEED, links=links), **{u: _page(u) for u in links}}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            instance = _mock_crawler(site)
+            _run(instance, Path(tmpdir), **kwargs)
+            return [c.kwargs["url"] for c in instance.arun.call_args_list]
+
+    def test_excluded_urls_are_not_fetched(self):
+        fetched = self._crawl(
+            [API, f"{SEED}/api.md", f"{SEED}/v/1.0", f"{SEED}/v"],
+            exclude=["*.md", f"{SEED}/v/**"],
+        )
+        self.assertEqual(fetched, [SEED, API])
+
+    def test_other_languages_are_not_fetched(self):
+        fetched = self._crawl(
+            [f"{SEED}/en/intro", f"{SEED}/fr/intro", f"{SEED}/pt-BR", API], lang="en"
+        )
+        self.assertEqual(fetched, [SEED, f"{SEED}/en/intro", API])
+
+    def test_seed_is_always_fetched(self):
+        self.assertEqual(self._crawl([], exclude=["*"], lang="fr"), [SEED])
+
+    def test_filter_applies_on_resume_and_can_be_lifted_later(self):
+        import tempfile
+        from pathlib import Path
+
+        french = f"{SEED}/fr"
+        site = {SEED: _page(SEED, links=[french]), french: _page(french)}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for lang, expected in (("en", [SEED]), ("en", []), (None, [french])):
+                instance = _mock_crawler(site)
+                _run(instance, Path(tmpdir), lang=lang)
+                self.assertEqual(
+                    [c.kwargs["url"] for c in instance.arun.call_args_list], expected
+                )
+
+
+class TestDuplicateContent(unittest.TestCase):
+    """A page showing the text of a saved page is neither saved nor followed."""
+
+    def test_error_page_served_everywhere_does_not_loop(self):
+        import tempfile
+        from pathlib import Path
+
+        def serve(url=None, config=None):
+            if url == SEED:
+                return _page(SEED, links=[f"{SEED}/x"])
+            # Every address answers, with links one level deeper.
+            return _page(url, links=[f"{url}/x", f"{url}/y"],
+                         markdown=f"# Not found\n[Home]({url}#top)")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            instance = _mock_crawler({})
+            instance.arun = AsyncMock(side_effect=serve)
+            _run(instance, Path(tmpdir), max_pages=50)
+            # Seed, first error page, then its two links, which stop there.
+            self.assertEqual(instance.arun.call_count, 4)
+            self.assertEqual(
+                sorted(f.name for f in Path(tmpdir).glob("*.md")),
+                ["docs-x.md", "docs.md"],
+            )
+
+    def test_known_duplicate_is_not_fetched_again(self):
+        import tempfile
+        from pathlib import Path
+        from manifest import load_manifest
+
+        copy = f"{SEED}/copy"
+        site = {
+            SEED: _page(SEED, links=[API, copy]),
+            API: _page(API, markdown="same"),
+            copy: _page(copy, markdown="same"),
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_dir = Path(tmpdir)
+            _run(_mock_crawler(site), output_dir)
+            manifest = load_manifest(output_dir)
+            self.assertEqual(manifest["duplicates"][copy]["duplicate_of"], API)
+            self.assertNotIn(copy, manifest["pages"])
+
+            second = _mock_crawler(site)
+            _run(second, output_dir)
+            self.assertEqual(second.arun.call_count, 0)
+
+    def test_pages_saved_by_an_older_version_are_compared(self):
+        import tempfile
+        from pathlib import Path
+        from manifest import load_manifest, save_manifest
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            output_dir = Path(tmpdir)
+            copy = f"{SEED}/copy"
+            site = {
+                SEED: _page(SEED, links=[copy], markdown="same"),
+                copy: _page(copy, markdown="same"),
+            }
+            _run(_mock_crawler(site), output_dir, max_pages=1)
+            manifest = load_manifest(output_dir)
+            del manifest["pages"][SEED]["text_sha256"]
+            del manifest["duplicates"]
+            save_manifest(output_dir, manifest)
+
+            _run(_mock_crawler(site), output_dir)
+            self.assertFalse((output_dir / "docs-copy.md").exists())
+
+    def test_blank_pages_are_not_duplicates(self):
+        import tempfile
+        from pathlib import Path
+
+        site = {
+            SEED: _page(SEED, links=[API], markdown=""),
+            API: _page(API, markdown=""),
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _run(_mock_crawler(site), Path(tmpdir))
+            self.assertTrue((Path(tmpdir) / "docs-api.md").exists())
+
+
+class TestFilterCli(unittest.TestCase):
+    def _parse(self, *argv):
+        from doublefinger import build_parser
+        return build_parser().parse_args(["crawl", "https://example.com", *argv])
+
+    def test_defaults(self):
+        args = self._parse()
+        self.assertEqual(args.exclude, [])
+        self.assertIsNone(args.lang)
+
+    def test_exclude_is_repeatable(self):
+        self.assertEqual(self._parse("--exclude", "a", "--exclude", "b").exclude, ["a", "b"])
+
+    def test_lang_is_normalized_and_validated(self):
+        self.assertEqual(self._parse("--lang", "pt_BR").lang, "pt-br")
+        with self.assertRaises(SystemExit):
+            self._parse("--lang", "english")
+
+    def test_flags_reach_the_crawler(self):
+        import tempfile
+        from doublefinger import cmd_crawl
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch("doublefinger.crawl_site", new_callable=AsyncMock) as crawl:
+            args = self._parse("--exclude", "*.md", "--lang", "en", "--output-dir", tmpdir)
+            cmd_crawl(args, {"output": {"base_dir": tmpdir},
+                             "crawl": {"default_max_pages": 0}})
+        self.assertEqual(crawl.call_args.kwargs["exclude"], ["*.md"])
+        self.assertEqual(crawl.call_args.kwargs["lang"], "en")
 
 
 class TestResumeCli(unittest.TestCase):

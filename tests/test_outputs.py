@@ -191,5 +191,28 @@ class TestPageFilenameNormalization(unittest.TestCase):
                             self._filename(base + "/omega"))
 
 
+class TestIsOtherLanguage(unittest.TestCase):
+    def _other(self, path, lang="en"):
+        from outputs import is_other_language
+        return is_other_language("https://example.com" + path, lang)
+
+    def test_path_and_query_languages(self):
+        for path in ("/fr/intro", "/2025/pt-BR/a01", "/docs/zh_CN", "/zh-Hant",
+                     "/es-419/x", "/a?lang=de", "/a?hl=fr"):
+            self.assertTrue(self._other(path), path)
+
+    def test_wanted_or_unnamed_language_is_kept(self):
+        for path in ("/", "/intro", "/en/intro", "/en-US/x", "/a?lang=en"):
+            self.assertFalse(self._other(path), path)
+
+    def test_ordinary_short_segments_are_not_languages(self):
+        for path in ("/build/ci", "/go/x", "/ai", "/vm-vdi", "/engine/v1"):
+            self.assertFalse(self._other(path), path)
+
+    def test_regional_variant_is_exact(self):
+        self.assertFalse(self._other("/pt-BR/x", "pt-br"))
+        self.assertTrue(self._other("/pt-PT/x", "pt-br"))
+
+
 if __name__ == "__main__":
     unittest.main()

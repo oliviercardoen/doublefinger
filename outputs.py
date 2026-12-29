@@ -3,6 +3,7 @@
 Provides helpers to:
 - Normalize a URL to a canonical form, so the same page reached by several
   spellings is crawled and stored once.
+- Recognise the language version a URL belongs to.
 - Derive a structured directory name from a seed URL (reversed hostname + first path segment).
 - Derive a per-page Markdown filename from a page URL.
 - Create the output directory on disk, with a clear error on failure.
@@ -28,6 +29,22 @@ TRACKING_PARAMS = frozenset({
 # Longest filename stem we will produce, leaving room for the ".md" suffix
 # well inside the 255-byte limit of common filesystems.
 MAX_STEM_LENGTH = 180
+
+# Language codes recognised in a URL (ISO 639-1), limited to the languages
+# sites are commonly translated into. A two-letter segment outside this list
+# ("ci", "go", "ai", "vm", ...) is an ordinary path segment, not a language.
+LANGUAGE_CODES = frozenset({
+    "ar", "bg", "bn", "ca", "cs", "da", "de", "el", "en", "es", "et", "eu",
+    "fa", "fi", "fr", "he", "hi", "hr", "hu", "id", "it", "ja", "ka", "ko",
+    "lt", "lv", "nb", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sl", "sr",
+    "sv", "th", "tr", "uk", "ur", "vi", "zh",
+})
+
+# "fr", "pt-BR", "zh_CN", "zh-Hant", "es-419".
+_LANGUAGE_TAG = re.compile(r"([a-z]{2})(?:[-_](?:[a-z]{2}|[a-z]{4}|[0-9]{3}))?")
+
+# Query parameters that carry a page's language.
+_LANGUAGE_PARAMS = frozenset({"lang", "language", "locale", "hl"})
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -92,6 +109,44 @@ def normalize_url(url: str) -> str:
     query = urlencode(sorted(kept))
 
     return urlunparse((scheme, netloc, path, "", query, ""))
+
+
+def _language_tag(text: str):
+    """Return ``text`` as a normalized language tag (``pt-br``), or ``None``."""
+    tag = text.lower()
+    match = _LANGUAGE_TAG.fullmatch(tag)
+    if match and match.group(1) in LANGUAGE_CODES:
+        return tag.replace("_", "-")
+    return None
+
+
+def is_other_language(url: str, lang: str) -> bool:
+    """Return True if ``url`` is explicitly a version in another language.
+
+    The language is read from the path segments (``/docs/fr/intro``,
+    ``/pt-BR/``) and from the query parameters ``lang``, ``language``,
+    ``locale`` and ``hl``. A URL naming no language is never rejected: sites
+    usually serve their main language without a prefix.
+
+    ``en`` accepts every regional variant (``en-US``, ``en_GB``), while
+    ``pt-br`` accepts only that variant.
+
+    Args:
+        url: The URL to check.
+        lang: The language to keep, such as ``en`` or ``pt-br``.
+    """
+    parsed = urlparse(url)
+    candidates = parsed.path.split("/")
+    candidates += [
+        value for key, value in parse_qsl(parsed.query)
+        if key.lower() in _LANGUAGE_PARAMS
+    ]
+    wanted = lang.lower().replace("_", "-")
+    for candidate in candidates:
+        tag = _language_tag(candidate)
+        if tag and tag != wanted and tag.split("-")[0] != wanted:
+            return True
+    return False
 
 
 def derive_output_name(url: str) -> str:

@@ -19,6 +19,10 @@ the date. They are not pages: no file exists for them, so ``list``, ``merge``
 and crawl resumption never mistake them for saved content. It only lets a
 later run skip them instead of asking again.
 
+A ``duplicates`` section records URLs whose page had the same text as a page
+already saved (a redirection, an error page served for any address), with
+the URL of the page kept. No file exists for them either.
+
 A missing manifest is normal (first crawl); a corrupt one is reported as a
 warning and treated as empty, never as a fatal error.
 """
@@ -26,6 +30,7 @@ warning and treated as empty, never as a fatal error.
 import hashlib
 import json
 import os
+import re
 import warnings
 from datetime import datetime
 from pathlib import Path
@@ -41,7 +46,7 @@ def manifest_path(output_dir: Path) -> Path:
 
 def new_manifest() -> dict:
     """Return an empty manifest structure."""
-    return {"version": MANIFEST_VERSION, "pages": {}, "unavailable": {}}
+    return {"version": MANIFEST_VERSION, "pages": {}, "unavailable": {}, "duplicates": {}}
 
 
 def load_manifest(output_dir: Path) -> dict:
@@ -76,10 +81,11 @@ def load_manifest(output_dir: Path) -> dict:
         return new_manifest()
 
     data.setdefault("version", MANIFEST_VERSION)
-    # Absent from manifests written before it existed; a damaged section
+    # Absent from manifests written before they existed; a damaged section
     # costs one more request per URL, never the pages.
-    if not isinstance(data.get("unavailable"), dict):
-        data["unavailable"] = {}
+    for section in ("unavailable", "duplicates"):
+        if not isinstance(data.get(section), dict):
+            data[section] = {}
     return data
 
 
@@ -104,6 +110,25 @@ def save_manifest(output_dir: Path, manifest: dict) -> None:
 def content_hash(text: str) -> str:
     """Return the SHA-256 hex digest of ``text`` (UTF-8 encoded)."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# A Markdown image, and the target of a Markdown link. Targets may hold one
+# level of parentheses, as in ".../Server_Side_Request_Forgery_(SSRF)".
+_IMAGE = re.compile(r"!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))*)\)")
+_LINK_TARGET = re.compile(r"\]\((?:[^()]|\([^()]*\))*\)")
+
+
+def text_hash(markdown: str):
+    """Return a hash of the text a page shows, or ``None`` if it shows none.
+
+    Link targets are left out: the same page served at two addresses often
+    differs only by them (``[Skip to content](<this page>#main)``). Image
+    targets are kept, so two pages made of different images stay distinct.
+    Blank pages have no hash, since being empty does not make them the same.
+    """
+    text = _IMAGE.sub(r"<\1 \2>", markdown)
+    text = " ".join(_LINK_TARGET.sub("]", text).split())
+    return content_hash(text) if text else None
 
 
 def file_hash(path: Path) -> str:
@@ -136,11 +161,13 @@ def record_page(
     manifest["pages"][url] = {
         "file": filename,
         "sha256": content_hash(content),
+        "text_sha256": text_hash(content),
         "crawled_at": datetime.now().isoformat(timespec="seconds"),
         "links": list(links),
     }
     # Content was saved after all: whatever failed before no longer applies.
     manifest.setdefault("unavailable", {}).pop(url, None)
+    manifest.setdefault("duplicates", {}).pop(url, None)
 
 
 def is_recorded(manifest: dict, url: str, output_dir: Path) -> bool:
@@ -195,3 +222,39 @@ def unavailable_entry(manifest: dict, url: str):
     """Return the ``unavailable`` record for ``url`` (reason, date), or ``None``."""
     entry = manifest.get("unavailable", {}).get(url)
     return entry if isinstance(entry, dict) else None
+
+
+def saved_texts(manifest: dict, output_dir: Path) -> dict:
+    """Map the text hash of every saved page to its URL.
+
+    Pages recorded before text hashes existed are hashed from their file.
+    Entries whose file is gone are left out: nothing is saved for them.
+    """
+    texts = {}
+    for url, entry in manifest["pages"].items():
+        if not is_recorded(manifest, url, output_dir):
+            continue
+        digest = entry.get("text_sha256")
+        if digest is None:
+            path = output_dir / entry["file"]
+            digest = text_hash(path.read_text(encoding="utf-8", errors="replace"))
+        if digest:
+            texts.setdefault(digest, url)
+    return texts
+
+
+def record_duplicate(manifest: dict, url: str, original: str) -> None:
+    """Record that ``url`` shows the same text as the saved page ``original``."""
+    manifest["pages"].pop(url, None)
+    manifest.setdefault("duplicates", {})[url] = {
+        "duplicate_of": original,
+        "checked_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+def is_duplicate(manifest: dict, url: str, output_dir: Path) -> bool:
+    """Return True if ``url`` is a known duplicate of a page still saved."""
+    entry = manifest.get("duplicates", {}).get(url)
+    if not isinstance(entry, dict):
+        return False
+    return is_recorded(manifest, entry.get("duplicate_of"), output_dir)

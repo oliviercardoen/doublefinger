@@ -77,6 +77,8 @@ python doublefinger.py crawl <url> [options]
 | `url` | Seed URL to start crawling from (required) |
 | `--yt` | Treat `url` as a YouTube video or playlist and save transcripts instead of crawling — see [YouTube transcripts](#youtube-transcripts-crawl---yt) |
 | `--match PATTERN` | URL glob pattern to follow links. Default: auto-derived as `<scheme>://<host>/<first-path-segment>/**` |
+| `--exclude PATTERN` | URL glob pattern never to crawl. Can be given several times — see [Keeping a crawl short](#keeping-a-crawl-short) |
+| `--lang CODE` | Keep one language (`en`, `pt-br`): skip URLs that name another one, such as `/fr/` or `?lang=de` |
 | `--max-pages N` | Maximum pages to crawl — with `--yt` and a playlist, videos to fetch. `0` = unlimited (default: from config) |
 | `--output-dir PATH` | Override the default output directory |
 | `--browser` | Force Playwright headless browser mode (default: simple HTTP mode) |
@@ -148,6 +150,40 @@ changes to a site you have already crawled:
 ```bash
 doublefinger crawl https://docs.crawl4ai.com/core/ --force
 ```
+
+### Keeping a crawl short
+
+Some sites multiply their pages: one copy per language, archived versions,
+a Markdown twin of each page, or an error page served for any address.
+
+**`--lang`** skips URLs that name another language, in a path segment
+(`/fr/`, `/pt-BR/`, `/zh_CN/`) or in the query (`lang`, `language`, `locale`,
+`hl`). `--lang en` keeps `en-US` and `en-GB` too; `--lang pt-br` keeps only
+that variant. A URL naming no language is always kept, because sites
+usually serve their main language without a prefix. With `--lang fr`, the
+unprefixed pages of an English site are therefore crawled as well.
+
+**`--exclude`** takes the same glob patterns as `--match`, once per pattern:
+
+```bash
+doublefinger crawl https://docs.docker.com/ --exclude "*.md" --exclude "*/release-notes/*"
+doublefinger crawl https://top10.owasp.org/2025/ --lang en
+```
+
+Neither applies to the seed URL. Links left out stay recorded in the
+manifest, so running the same crawl again without the filter fetches them.
+
+**Pages already seen** need no option. A page showing the same text as one
+already saved is not written, and its links are not followed. This covers
+redirections and copies, and ends crawls that used to run forever on sites
+answering any address with the same error page. Link targets are ignored in
+the comparison, images are not, and blank pages are never considered
+copies. Such URLs are listed in the manifest's `duplicates` section, with
+the page kept, and are not fetched again unless `--force` is given. They do
+not count against `--max-pages`.
+
+If a JavaScript site stops after one page this way, every address probably
+returned the same empty shell: use `--browser --wait N`.
 
 ### YouTube transcripts (`crawl --yt`)
 
@@ -231,7 +267,7 @@ in one playlist is handled once. `--force` fetches the notes again.
 Transcripts are recorded in the directory's `.doublefinger.json` like
 crawled pages, so `list` counts them and `merge` handles them.
 `--output-dir` replaces `com.youtube`. Crawl-only flags (`--match`,
-`--browser`, `--no-cache`, `--wait`) are ignored with a notice.
+`--exclude`, `--lang`, `--browser`, `--no-cache`, `--wait`) are ignored with a notice.
 
 **Errors:** a video without captions, private, or age-restricted is
 reported with the reason YouTube gave, and no file is written. In a
@@ -421,13 +457,25 @@ python3 -m unittest discover -s tests -t . -v
 | `tests/test_manifest.py` | Manifest save/load round-trip, content hashing, corrupt and malformed manifest handling, recorded-page checks against files on disk, exclusion from `list` counts, `unavailable` records (round-trip, old manifests without the section, malformed section, cleared when the page is saved) |
 | `tests/test_merge.py` | `unavailable` records kept from sources and destination, dropped when a merged page covers them; directory resolution by name or path, de-duplication by URL and by content hash, recency arbitration, filename conflict renaming, manifest-less directories, destination preservation, dry run, source immutability, error cases, CLI parsing |
 | `tests/test_youtube.py` | Video ID extraction from every URL form (case kept, non-video URLs rejected), playlist URL detection (a video opened from a playlist stays a video), transcript choice by spoken language, Markdown header and timestamped paragraphs, oEmbed failure fallback, manifest recording, skip on second run, `--force`, missing-transcript error; playlists: one note per video, videos already saved by another playlist or by hand not fetched, in-playlist duplicates, failures that continue vs. blocking that stops, videos without transcript recorded and not asked again (`--force` retries, success clears the record, passing failures not recorded, single runs always try), `--max-pages`, pause between fetches, yt-dlp listing and errors; `--yt` CLI wiring (`com.youtube`, `--output-dir`, `--max-pages`, exit status, ignored flags) |
-| `tests/test_crawler.py` | URL match pattern auto-derivation (3 cases), failed page warning without crash, `max_pages` stops after N pages, `--wait` default/value/negative validation, `delay_before_return_html` passed to Crawl4AI, URL-variant deduplication, relative link resolution, resume/`--force` behaviour, frontier restoration |
+| `tests/test_crawler.py` | URL match pattern auto-derivation (3 cases), failed page warning without crash, `max_pages` stops after N pages, `--wait` default/value/negative validation, `delay_before_return_html` passed to Crawl4AI, URL-variant deduplication, relative link resolution, resume/`--force` behaviour, frontier restoration, `--exclude` and `--lang` (seed kept, filter lifted on a later run), pages with already saved text (error page served everywhere, resume, older manifests, blank pages) |
 
 All tests use `tempfile` for filesystem operations and `unittest.mock` only for Crawl4AI HTTP calls and YouTube requests: none touches the network.
 
 ---
 
 ## Changelog
+
+### v0.3.0 — 2026-12-29 — Shorter crawls
+- Added `--lang CODE`: skips URLs that name another language, in the path
+  or in the query
+- Added `--exclude PATTERN`, repeatable: URL patterns never to crawl
+- A page showing the same text as a saved page is no longer written, and its
+  links are not followed. This ends endless crawls on sites that answer any
+  address with the same error page
+- The manifest gains a `duplicates` section and a `text_sha256` per page;
+  manifests from older versions still work, and `merge` carries the
+  duplicates over
+- TDD: 20 new tests written and passing (173 total)
 
 ### v0.2.0 — 2026-12-29 — YouTube transcripts
 - Added `crawl <url> --yt`: saves YouTube transcripts as Markdown, one

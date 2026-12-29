@@ -142,5 +142,23 @@ class TestUnavailable(unittest.TestCase):
         record_page(manifest, self.URL, "dQw4w9WgXcQ.md", "# Talk", [])
         self.assertIsNone(unavailable_entry(manifest, self.URL))
 
+class TestTextHash(unittest.TestCase):
+    def test_link_targets_are_ignored(self):
+        from manifest import text_hash
+        self.assertEqual(
+            text_hash("[Skip](https://a.org/x#main)\n\n# T"),
+            text_hash("[Skip](https://a.org/y_(z)#main)\n# T"),
+        )
+
+    def test_text_and_images_count(self):
+        from manifest import text_hash
+        self.assertNotEqual(text_hash("# A"), text_hash("# B"))
+        self.assertNotEqual(text_hash("![](a.png)"), text_hash("![](b.png)"))
+
+    def test_blank_text_has_no_hash(self):
+        from manifest import text_hash
+        self.assertIsNone(text_hash(" \n"))
+
+
 if __name__ == "__main__":
     unittest.main()
