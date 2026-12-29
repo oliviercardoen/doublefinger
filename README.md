@@ -416,7 +416,7 @@ python3 -m unittest discover -s tests -t . -v
 
 | File | Covers |
 |------|--------|
-| `tests/test_config.py` | Config creation with defaults, reading existing config, tilde expansion in `base_dir`, malformed TOML error handling, CLI flag overrides, entry point importability |
+| `tests/test_config.py` | Config creation with defaults, reading existing config, tilde expansion in `base_dir`, malformed TOML error handling, CLI flag overrides, entry point importability, `--version` |
 | `tests/test_outputs.py` | URL normalization (slash, case, port, fragment, tracking params, query sorting), output directory name derivation (5 URL cases), per-page filename derivation including query and long-name truncation, directory creation, `list` metadata |
 | `tests/test_manifest.py` | Manifest save/load round-trip, content hashing, corrupt and malformed manifest handling, recorded-page checks against files on disk, exclusion from `list` counts, `unavailable` records (round-trip, old manifests without the section, malformed section, cleared when the page is saved) |
 | `tests/test_merge.py` | `unavailable` records kept from sources and destination, dropped when a merged page covers them; directory resolution by name or path, de-duplication by URL and by content hash, recency arbitration, filename conflict renaming, manifest-less directories, destination preservation, dry run, source immutability, error cases, CLI parsing |
@@ -429,44 +429,33 @@ All tests use `tempfile` for filesystem operations and `unittest.mock` only for 
 
 ## Changelog
 
-### v0.1.8 — 2026-12-29
-- Videos without a transcript are recorded in the manifest's new
-  `unavailable` section, with the reason and the date, when the failure
-  belongs to the video (captions disabled, deleted, private,
-  age-restricted). Playlist runs skip them without asking YouTube again;
-  `--force` retries them. Blocks and network errors are never recorded
-- A single-video `--yt` run always tries, and updates the record
-- `merge` carries `unavailable` records over, unless a merged page covers
-  the URL
-- TDD: 15 new tests written and passing (152 total)
-
-### v0.1.7 — 2026-12-29
-- `crawl --yt` now takes a playlist URL (`…/playlist?list=…`): one note per
-  video, `com.youtube/<video-id>.md`, the video list read with yt-dlp
-  without downloading anything
-- No duplicates: a video whose note is already in the directory is skipped,
-  whether it came from another playlist, a single run, or by hand
-- A video without a transcript is reported and the playlist goes on; the
-  command exits 1 if any video is missing. A block by YouTube stops the run,
-  which a later run resumes
-- `--max-pages` caps the videos fetched from a playlist; one-second pause
-  between fetches
-- A video opened from a playlist (`watch?v=…&list=…`) still saves only that
-  video, and prints the playlist URL
-- New dependency: `yt-dlp`
-- TDD: 26 new tests written and passing (137 total)
-
-### v0.1.6 — 2026-12-29
-- Added `crawl <url> --yt`: saves a YouTube video's transcript as
-  `com.youtube/<video-id>.md`, through youtube-transcript-api (no API key,
-  no browser)
+### v0.2.0 — 2026-12-29 — YouTube transcripts
+- Added `crawl <url> --yt`: saves YouTube transcripts as Markdown, one
+  `com.youtube/<video-id>.md` per video, through youtube-transcript-api
+  (no API key, no browser). The video ID keeps its casing
+- Playlists: a playlist URL (`…/playlist?list=…`) saves every video, the
+  list read with yt-dlp without downloading anything. A video opened from
+  a playlist (`watch?v=…&list=…`) saves that video only and prints the
+  playlist URL
 - The transcript in the spoken language is chosen, manual over
-  auto-generated; the document carries title, channel, language and fetch
-  date, and paragraphs with timestamps linking back to the video
-- Transcripts are recorded in the manifest: skipped on a second run unless
-  `--force`, counted by `list`, handled by `merge`
-- New dependency: `youtube-transcript-api`
-- TDD: 32 new tests written and passing (111 total)
+  auto-generated, never a translation. The note carries title, channel,
+  language and fetch date, then paragraphs of about a minute opened by
+  timestamps linking back to the video
+- No duplicates: a video whose note is already in the directory is
+  skipped, whether it came from another playlist, a single run, or by
+  hand; `--force` fetches again. Transcripts are recorded in the manifest,
+  so `list` and `merge` handle them
+- Videos without a transcript are remembered in the manifest's new
+  `unavailable` section (reason and date) when the failure belongs to the
+  video; playlist runs skip them, `--force` retries them, a single-video
+  run always tries. Blocks and network errors are never recorded, and a
+  block stops a playlist run, which a later run resumes
+- `--max-pages` caps the videos fetched from a playlist; one-second pause
+  between fetches. A playlist with a video that could not be saved exits 1
+- `merge` carries `unavailable` records over
+- Added `--version`
+- New dependencies: `youtube-transcript-api`, `yt-dlp`
+- TDD: 74 new tests written and passing (153 total)
 
 ### v0.1.5 — 2026-08-30
 - Added the `merge` command: folds several crawl directories into one,

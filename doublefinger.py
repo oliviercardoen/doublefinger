@@ -25,6 +25,8 @@ from merge import merge_outputs, resolve_output_dir
 from outputs import derive_output_name, ensure_output_dir, list_outputs
 from youtube import OUTPUT_DIR_NAME as YOUTUBE_DIR_NAME, save_youtube
 
+__version__ = "0.2.0"
+
 
 def cmd_crawl(args: argparse.Namespace, cfg: dict) -> None:
     """Execute the ``crawl`` sub-command.
@@ -227,6 +229,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="doublefinger",
         description="CLI wrapper around Crawl4AI — crawl websites to clean Markdown.",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="command")
 
     crawl_p = subparsers.add_parser("crawl", help="Crawl a website")

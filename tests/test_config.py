@@ -64,5 +64,18 @@ class TestEntryPoint(unittest.TestCase):
         self.assertTrue(hasattr(doublefinger, "main"))
 
 
+
+class TestVersion(unittest.TestCase):
+    def test_version_flag_prints_the_release(self):
+        import contextlib
+        import io
+        from doublefinger import __version__, build_parser
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            build_parser().parse_args(["--version"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(), f"doublefinger {__version__}")
+        self.assertEqual(__version__, "0.2.0")
+
 if __name__ == "__main__":
     unittest.main()
