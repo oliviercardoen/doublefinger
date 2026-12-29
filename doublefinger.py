@@ -9,6 +9,7 @@ Exposes three sub-commands via argparse (stdlib only):
 Usage::
 
     python doublefinger.py crawl <url> [options]
+    python doublefinger.py crawl <youtube-url> --yt
     python doublefinger.py list
     python doublefinger.py merge <dir> [<dir> ...] --into <dest>
 """
@@ -22,6 +23,7 @@ from config import ConfigError, load_config, apply_overrides
 from crawler import derive_match_pattern, crawl_site
 from merge import merge_outputs, resolve_output_dir
 from outputs import derive_output_name, ensure_output_dir, list_outputs
+from youtube import OUTPUT_DIR_NAME as YOUTUBE_DIR_NAME, save_transcript
 
 
 def cmd_crawl(args: argparse.Namespace, cfg: dict) -> None:
@@ -38,6 +40,10 @@ def cmd_crawl(args: argparse.Namespace, cfg: dict) -> None:
         args: Parsed CLI arguments (from :func:`build_parser`).
         cfg: Effective configuration dict (overrides already applied).
     """
+    if args.yt:
+        cmd_youtube(args, cfg)
+        return
+
     match_pattern = args.match or derive_match_pattern(args.url)
 
     output_base = Path(cfg["output"]["base_dir"])
@@ -62,6 +68,44 @@ def cmd_crawl(args: argparse.Namespace, cfg: dict) -> None:
             resume=not args.force,
         )
     )
+
+
+def cmd_youtube(args: argparse.Namespace, cfg: dict) -> None:
+    """Execute ``crawl <url> --yt``: save a YouTube video's transcript.
+
+    The transcript goes to ``<base_dir>/com.youtube/<video-id>.md``, or into
+    ``--output-dir`` when given. Like a crawl, a video already recorded
+    there is skipped unless ``--force`` was given.
+
+    Flags that only make sense for crawling a site (``--match``,
+    ``--max-pages``, ``--browser``, ``--no-cache``, ``--wait``) are ignored,
+    with a notice.
+
+    Args:
+        args: Parsed CLI arguments (from :func:`build_parser`).
+        cfg: Effective configuration dict (overrides already applied).
+    """
+    ignored = [
+        flag
+        for flag, used in (
+            ("--match", args.match),
+            ("--max-pages", args.max_pages is not None),
+            ("--browser", args.browser),
+            ("--no-cache", args.no_cache),
+            ("--wait", args.wait),
+        )
+        if used
+    ]
+    if ignored:
+        print(f"Note: {', '.join(ignored)} ignored with --yt", file=sys.stderr)
+
+    if args.output_dir:
+        output_dir = Path(args.output_dir)
+    else:
+        output_dir = Path(cfg["output"]["base_dir"]) / YOUTUBE_DIR_NAME
+
+    ensure_output_dir(output_dir)
+    save_transcript(args.url, output_dir, resume=not args.force)
 
 
 def cmd_list(args: argparse.Namespace, cfg: dict) -> None:
@@ -182,6 +226,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     crawl_p = subparsers.add_parser("crawl", help="Crawl a website")
     crawl_p.add_argument("url", help="Seed URL to start crawling from")
+    crawl_p.add_argument(
+        "--yt",
+        action="store_true",
+        help=(
+            "Treat the URL as a YouTube video: save its transcript as "
+            "com.youtube/<video-id>.md instead of crawling"
+        ),
+    )
     crawl_p.add_argument("--match", help="URL glob pattern to follow links")
     crawl_p.add_argument("--max-pages", type=int, default=None, dest="max_pages",
                          help="Maximum number of pages to crawl (0 = unlimited)")

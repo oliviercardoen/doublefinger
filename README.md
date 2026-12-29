@@ -1,6 +1,6 @@
 # doublefinger
 
-A CLI wrapper around [Crawl4AI](https://github.com/unclecode/crawl4ai) that crawls websites and saves clean Markdown output to disk.
+A CLI wrapper around [Crawl4AI](https://github.com/unclecode/crawl4ai) that crawls websites and saves clean Markdown output to disk. It also saves YouTube video transcripts as Markdown, through [youtube-transcript-api](https://github.com/jdepoix/youtube-transcript-api).
 
 ## Project Overview
 
@@ -21,17 +21,19 @@ doublefinger/
 ├── outputs.py        # URL normalization, output directory naming, page filenames, list command
 ├── manifest.py       # Per-directory .doublefinger.json manifest (dedup + resume)
 ├── merge.py          # Merging crawl directories, de-duplication by URL and content
+├── youtube.py        # YouTube transcripts (crawl --yt): video ID, track choice, Markdown
 ├── config.py         # Config file load/write (~/.config/doublefinger/config.toml)
 ├── install.sh        # System-wide installation (writes /usr/local/bin/doublefinger)
 ├── setup.sh          # Development environment setup (venv + deps + playwright)
-├── requirements.txt  # crawl4ai, tomli (Python < 3.11)
+├── requirements.txt  # crawl4ai, youtube-transcript-api, tomli (Python < 3.11)
 └── tests/
     ├── __init__.py
     ├── test_config.py    # Config loading, defaults, tilde expansion, overrides
     ├── test_outputs.py   # URL normalization, directory naming, page filenames, list metadata
     ├── test_manifest.py  # Manifest round-trip, corruption handling, recorded-page checks
     ├── test_merge.py     # Merge de-duplication, filename conflicts, dry run, CLI parsing
-    └── test_crawler.py   # URL pattern derivation, failed page handling, max_pages, resume
+    ├── test_crawler.py   # URL pattern derivation, failed page handling, max_pages, resume
+    └── test_youtube.py   # Video ID parsing, track choice, Markdown layout, resume, --yt CLI
 ```
 
 ---
@@ -73,6 +75,7 @@ python doublefinger.py crawl <url> [options]
 | Argument | Description |
 |----------|-------------|
 | `url` | Seed URL to start crawling from (required) |
+| `--yt` | Treat `url` as a YouTube video and save its transcript instead of crawling — see [YouTube transcripts](#youtube-transcripts-crawl---yt) |
 | `--match PATTERN` | URL glob pattern to follow links. Default: auto-derived as `<scheme>://<host>/<first-path-segment>/**` |
 | `--max-pages N` | Maximum pages to crawl. `0` = unlimited (default: from config) |
 | `--output-dir PATH` | Override the default output directory |
@@ -143,6 +146,63 @@ changes to a site you have already crawled:
 ```bash
 doublefinger crawl https://docs.crawl4ai.com/core/ --force
 ```
+
+### YouTube transcripts (`crawl --yt`)
+
+```
+python doublefinger.py crawl <youtube-url> --yt [--output-dir PATH] [--force]
+```
+
+Saves the transcript of one video as Markdown, without an API key or a
+browser: [youtube-transcript-api](https://github.com/jdepoix/youtube-transcript-api)
+reads the captions YouTube already serves to its player.
+
+The file is named after the **video ID** and lands in `com.youtube` under
+`base_dir`:
+
+```
+https://www.youtube.com/watch?v=dQw4w9WgXcQ
+→ ~/Downloads/com.youtube/dQw4w9WgXcQ.md
+```
+
+The ID keeps its casing (YouTube IDs are case-sensitive, unlike other page
+filenames, which are lowercased). Accepted URLs: `youtube.com/watch?v=…`,
+`youtu.be/…`, `/shorts/…`, `/live/…`, `/embed/…`, `m.youtube.com`, or a bare
+11-character ID. Extra parameters such as `&t=42s`, `&list=…` or `?si=…` are
+ignored.
+
+**Which transcript:** the auto-generated track reveals the language actually
+spoken. A manually created track in that language is preferred (better
+punctuation and names); otherwise the auto-generated one is used.
+Translations into other languages are never picked.
+
+**Document layout:** the video title as heading, then the URL, channel,
+transcript language and fetch date (title and channel come from YouTube's
+public oEmbed endpoint; if it fails, the title is the video ID). The text
+follows in paragraphs of about a minute, each opened by a timestamp linking
+to that moment of the video:
+
+```markdown
+# Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)
+
+- **Video:** <https://www.youtube.com/watch?v=dQw4w9WgXcQ>
+- **Channel:** [Rick Astley](https://www.youtube.com/@RickAstleyYT)
+- **Transcript:** English
+- **Fetched:** 2026-12-29
+
+---
+
+[0:01](https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1s) ♪ We're no strangers to love ♪ …
+```
+
+Transcripts are recorded in the directory's `.doublefinger.json` like
+crawled pages, so `list` counts them, `merge` handles them, and a second run
+on the same video is skipped. `--force` fetches it again; `--output-dir`
+replaces `com.youtube`. Crawl-only flags (`--match`, `--max-pages`,
+`--browser`, `--no-cache`, `--wait`) are ignored with a notice.
+
+A video without captions, private, or age-restricted ends with the reason
+YouTube gave, and no file is written.
 
 ### `list`
 
@@ -245,13 +305,20 @@ doublefinger crawl https://jobs.proximus.com/be/en/proximus \
   --browser --wait 3
 ```
 
-**3. List outputs:**
+**3. Save a YouTube transcript:**
+
+```bash
+doublefinger crawl "https://www.youtube.com/watch?v=dQw4w9WgXcQ" --yt
+# → ~/Downloads/com.youtube/dQw4w9WgXcQ.md
+```
+
+**4. List outputs:**
 
 ```bash
 doublefinger list
 ```
 
-**4. Merge directories collected from different entry points:**
+**5. Merge directories collected from different entry points:**
 
 ```bash
 doublefinger merge com.crawl4ai.docs com.crawl4ai.docs.core --into com.crawl4ai.all
@@ -288,13 +355,26 @@ python3 -m unittest discover -s tests -t . -v
 | `tests/test_outputs.py` | URL normalization (slash, case, port, fragment, tracking params, query sorting), output directory name derivation (5 URL cases), per-page filename derivation including query and long-name truncation, directory creation, `list` metadata |
 | `tests/test_manifest.py` | Manifest save/load round-trip, content hashing, corrupt and malformed manifest handling, recorded-page checks against files on disk, exclusion from `list` counts |
 | `tests/test_merge.py` | Directory resolution by name or path, de-duplication by URL and by content hash, recency arbitration, filename conflict renaming, manifest-less directories, destination preservation, dry run, source immutability, error cases, CLI parsing |
+| `tests/test_youtube.py` | Video ID extraction from every URL form (case kept, non-video URLs rejected), transcript choice by spoken language, Markdown header and timestamped paragraphs, oEmbed failure fallback, manifest recording, skip on second run, `--force`, missing-transcript error, `--yt` CLI wiring (`com.youtube`, `--output-dir`, ignored flags) |
 | `tests/test_crawler.py` | URL match pattern auto-derivation (3 cases), failed page warning without crash, `max_pages` stops after N pages, `--wait` default/value/negative validation, `delay_before_return_html` passed to Crawl4AI, URL-variant deduplication, relative link resolution, resume/`--force` behaviour, frontier restoration |
 
-All tests use `tempfile` for filesystem operations and `unittest.mock` only for Crawl4AI HTTP calls.
+All tests use `tempfile` for filesystem operations and `unittest.mock` only for Crawl4AI HTTP calls and YouTube requests: none touches the network.
 
 ---
 
 ## Changelog
+
+### v0.1.6 — 2026-12-29
+- Added `crawl <url> --yt`: saves a YouTube video's transcript as
+  `com.youtube/<video-id>.md`, through youtube-transcript-api (no API key,
+  no browser)
+- The transcript in the spoken language is chosen, manual over
+  auto-generated; the document carries title, channel, language and fetch
+  date, and paragraphs with timestamps linking back to the video
+- Transcripts are recorded in the manifest: skipped on a second run unless
+  `--force`, counted by `list`, handled by `merge`
+- New dependency: `youtube-transcript-api`
+- TDD: 32 new tests written and passing (111 total)
 
 ### v0.1.5 — 2026-08-30
 - Added the `merge` command: folds several crawl directories into one,
