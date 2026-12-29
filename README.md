@@ -1,6 +1,6 @@
 # doublefinger
 
-A CLI wrapper around [Crawl4AI](https://github.com/unclecode/crawl4ai) that crawls websites and saves clean Markdown output to disk. It also saves YouTube video transcripts as Markdown, through [youtube-transcript-api](https://github.com/jdepoix/youtube-transcript-api).
+A CLI wrapper around [Crawl4AI](https://github.com/unclecode/crawl4ai) that crawls websites and saves clean Markdown output to disk. It also saves YouTube transcripts as Markdown — one video or a whole playlist — through [youtube-transcript-api](https://github.com/jdepoix/youtube-transcript-api) and [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 
 ## Project Overview
 
@@ -21,11 +21,11 @@ doublefinger/
 ├── outputs.py        # URL normalization, output directory naming, page filenames, list command
 ├── manifest.py       # Per-directory .doublefinger.json manifest (dedup + resume)
 ├── merge.py          # Merging crawl directories, de-duplication by URL and content
-├── youtube.py        # YouTube transcripts (crawl --yt): video ID, track choice, Markdown
+├── youtube.py        # YouTube transcripts (crawl --yt): videos, playlists, track choice, Markdown
 ├── config.py         # Config file load/write (~/.config/doublefinger/config.toml)
 ├── install.sh        # System-wide installation (writes /usr/local/bin/doublefinger)
 ├── setup.sh          # Development environment setup (venv + deps + playwright)
-├── requirements.txt  # crawl4ai, youtube-transcript-api, tomli (Python < 3.11)
+├── requirements.txt  # crawl4ai, youtube-transcript-api, yt-dlp, tomli (Python < 3.11)
 └── tests/
     ├── __init__.py
     ├── test_config.py    # Config loading, defaults, tilde expansion, overrides
@@ -33,7 +33,7 @@ doublefinger/
     ├── test_manifest.py  # Manifest round-trip, corruption handling, recorded-page checks
     ├── test_merge.py     # Merge de-duplication, filename conflicts, dry run, CLI parsing
     ├── test_crawler.py   # URL pattern derivation, failed page handling, max_pages, resume
-    └── test_youtube.py   # Video ID parsing, track choice, Markdown layout, resume, --yt CLI
+    └── test_youtube.py   # Video/playlist URLs, track choice, Markdown, playlists, no duplicates, --yt CLI
 ```
 
 ---
@@ -75,9 +75,9 @@ python doublefinger.py crawl <url> [options]
 | Argument | Description |
 |----------|-------------|
 | `url` | Seed URL to start crawling from (required) |
-| `--yt` | Treat `url` as a YouTube video and save its transcript instead of crawling — see [YouTube transcripts](#youtube-transcripts-crawl---yt) |
+| `--yt` | Treat `url` as a YouTube video or playlist and save transcripts instead of crawling — see [YouTube transcripts](#youtube-transcripts-crawl---yt) |
 | `--match PATTERN` | URL glob pattern to follow links. Default: auto-derived as `<scheme>://<host>/<first-path-segment>/**` |
-| `--max-pages N` | Maximum pages to crawl. `0` = unlimited (default: from config) |
+| `--max-pages N` | Maximum pages to crawl — with `--yt` and a playlist, videos to fetch. `0` = unlimited (default: from config) |
 | `--output-dir PATH` | Override the default output directory |
 | `--browser` | Force Playwright headless browser mode (default: simple HTTP mode) |
 | `--no-cache` | Disable Crawl4AI's built-in cache |
@@ -150,12 +150,13 @@ doublefinger crawl https://docs.crawl4ai.com/core/ --force
 ### YouTube transcripts (`crawl --yt`)
 
 ```
-python doublefinger.py crawl <youtube-url> --yt [--output-dir PATH] [--force]
+python doublefinger.py crawl <video-or-playlist-url> --yt [--max-pages N] [--output-dir PATH] [--force]
 ```
 
-Saves the transcript of one video as Markdown, without an API key or a
-browser: [youtube-transcript-api](https://github.com/jdepoix/youtube-transcript-api)
-reads the captions YouTube already serves to its player.
+Saves YouTube transcripts as Markdown, one file per video, without an API
+key or a browser: [youtube-transcript-api](https://github.com/jdepoix/youtube-transcript-api)
+reads the captions YouTube already serves to its player. Give a video URL
+for one video, a playlist URL for every video of the playlist.
 
 The file is named after the **video ID** and lands in `com.youtube` under
 `base_dir`:
@@ -195,14 +196,47 @@ to that moment of the video:
 [0:01](https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1s) ♪ We're no strangers to love ♪ …
 ```
 
+**Playlists:** a playlist URL saves one note per video, each in its own
+`<video-id>.md` in the same `com.youtube` directory:
+
+```bash
+doublefinger crawl "https://www.youtube.com/playlist?list=PLxxxxxxxx" --yt
+# Playlist "My list": 24 video(s) → ~/Downloads/com.youtube
+# [1/24] https://www.youtube.com/watch?v=…
+# Saved "…" (English) → ~/Downloads/com.youtube/….md
+# …
+# Playlist "My list": 21 saved, 2 already in ~/Downloads/com.youtube, 1 without transcript.
+```
+
+The video list is read with [yt-dlp](https://github.com/yt-dlp/yt-dlp) in
+"flat" mode: nothing is downloaded, and playlists of any length come back
+whole. Only the playlist page counts as a playlist: a video opened from a
+playlist (`watch?v=…&list=…`) saves that one video, and doublefinger prints
+the playlist URL to use for the rest. Personal lists such as Watch Later
+need a signed-in account and cannot be read.
+
+`--max-pages N` caps the videos fetched in one run (videos already saved do
+not count), handy to try a long playlist or to spread it over several runs.
+A one-second pause separates two fetches, so a long playlist does not hit
+YouTube with a burst of requests.
+
+**No duplicates:** a note is named after its video ID, so a video whose
+`<video-id>.md` is already in the directory is skipped — whether it came
+from a single `--yt` run, from another playlist, or was put there by hand.
+A video present in several playlists is fetched once; a video listed twice
+in one playlist is handled once. `--force` fetches the notes again.
+
 Transcripts are recorded in the directory's `.doublefinger.json` like
-crawled pages, so `list` counts them, `merge` handles them, and a second run
-on the same video is skipped. `--force` fetches it again; `--output-dir`
-replaces `com.youtube`. Crawl-only flags (`--match`, `--max-pages`,
+crawled pages, so `list` counts them and `merge` handles them.
+`--output-dir` replaces `com.youtube`. Crawl-only flags (`--match`,
 `--browser`, `--no-cache`, `--wait`) are ignored with a notice.
 
-A video without captions, private, or age-restricted ends with the reason
-YouTube gave, and no file is written.
+**Errors:** a video without captions, private, or age-restricted is
+reported with the reason YouTube gave, and no file is written. In a
+playlist the run goes on with the next video, and the command exits with
+status 1 at the end so a script can tell the playlist is incomplete. If
+YouTube starts refusing requests from your IP, the run stops: run the same
+command later, the videos already saved are skipped.
 
 ### `list`
 
@@ -310,6 +344,9 @@ doublefinger crawl https://jobs.proximus.com/be/en/proximus \
 ```bash
 doublefinger crawl "https://www.youtube.com/watch?v=dQw4w9WgXcQ" --yt
 # → ~/Downloads/com.youtube/dQw4w9WgXcQ.md
+
+# Every video of a playlist, one note each, already saved ones skipped
+doublefinger crawl "https://www.youtube.com/playlist?list=PLxxxxxxxx" --yt
 ```
 
 **4. List outputs:**
@@ -355,7 +392,7 @@ python3 -m unittest discover -s tests -t . -v
 | `tests/test_outputs.py` | URL normalization (slash, case, port, fragment, tracking params, query sorting), output directory name derivation (5 URL cases), per-page filename derivation including query and long-name truncation, directory creation, `list` metadata |
 | `tests/test_manifest.py` | Manifest save/load round-trip, content hashing, corrupt and malformed manifest handling, recorded-page checks against files on disk, exclusion from `list` counts |
 | `tests/test_merge.py` | Directory resolution by name or path, de-duplication by URL and by content hash, recency arbitration, filename conflict renaming, manifest-less directories, destination preservation, dry run, source immutability, error cases, CLI parsing |
-| `tests/test_youtube.py` | Video ID extraction from every URL form (case kept, non-video URLs rejected), transcript choice by spoken language, Markdown header and timestamped paragraphs, oEmbed failure fallback, manifest recording, skip on second run, `--force`, missing-transcript error, `--yt` CLI wiring (`com.youtube`, `--output-dir`, ignored flags) |
+| `tests/test_youtube.py` | Video ID extraction from every URL form (case kept, non-video URLs rejected), playlist URL detection (a video opened from a playlist stays a video), transcript choice by spoken language, Markdown header and timestamped paragraphs, oEmbed failure fallback, manifest recording, skip on second run, `--force`, missing-transcript error; playlists: one note per video, videos already saved by another playlist or by hand not fetched, in-playlist duplicates, failures that continue vs. blocking that stops, `--max-pages`, pause between fetches, yt-dlp listing and errors; `--yt` CLI wiring (`com.youtube`, `--output-dir`, `--max-pages`, exit status, ignored flags) |
 | `tests/test_crawler.py` | URL match pattern auto-derivation (3 cases), failed page warning without crash, `max_pages` stops after N pages, `--wait` default/value/negative validation, `delay_before_return_html` passed to Crawl4AI, URL-variant deduplication, relative link resolution, resume/`--force` behaviour, frontier restoration |
 
 All tests use `tempfile` for filesystem operations and `unittest.mock` only for Crawl4AI HTTP calls and YouTube requests: none touches the network.
@@ -363,6 +400,22 @@ All tests use `tempfile` for filesystem operations and `unittest.mock` only for 
 ---
 
 ## Changelog
+
+### v0.1.7 — 2026-12-29
+- `crawl --yt` now takes a playlist URL (`…/playlist?list=…`): one note per
+  video, `com.youtube/<video-id>.md`, the video list read with yt-dlp
+  without downloading anything
+- No duplicates: a video whose note is already in the directory is skipped,
+  whether it came from another playlist, a single run, or by hand
+- A video without a transcript is reported and the playlist goes on; the
+  command exits 1 if any video is missing. A block by YouTube stops the run,
+  which a later run resumes
+- `--max-pages` caps the videos fetched from a playlist; one-second pause
+  between fetches
+- A video opened from a playlist (`watch?v=…&list=…`) still saves only that
+  video, and prints the playlist URL
+- New dependency: `yt-dlp`
+- TDD: 26 new tests written and passing (137 total)
 
 ### v0.1.6 — 2026-12-29
 - Added `crawl <url> --yt`: saves a YouTube video's transcript as

@@ -241,12 +241,13 @@ class TestYoutubeCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             args = self._parse(["crawl", f"https://youtu.be/{VIDEO_ID}", "--yt"])
             cfg = {"output": {"base_dir": tmp}, "crawl": {"default_max_pages": 0}}
-            with mock.patch("doublefinger.save_transcript") as save:
+            with mock.patch("doublefinger.save_youtube", return_value=True) as save:
                 cmd_crawl(args, cfg)
             url, output_dir = save.call_args.args
             self.assertEqual(output_dir, Path(tmp) / "com.youtube")
             self.assertTrue(output_dir.is_dir())
             self.assertTrue(save.call_args.kwargs["resume"])
+            self.assertEqual(save.call_args.kwargs["max_videos"], 0)
 
     def test_output_dir_overrides_com_youtube(self):
         from doublefinger import cmd_crawl
@@ -254,7 +255,7 @@ class TestYoutubeCli(unittest.TestCase):
             custom = Path(tmp) / "talks"
             args = self._parse(["crawl", VIDEO_ID, "--yt", "--output-dir", str(custom), "--force"])
             cfg = {"output": {"base_dir": tmp}, "crawl": {"default_max_pages": 0}}
-            with mock.patch("doublefinger.save_transcript") as save:
+            with mock.patch("doublefinger.save_youtube", return_value=True) as save:
                 cmd_crawl(args, cfg)
             self.assertEqual(save.call_args.args[1], custom)
             self.assertFalse(save.call_args.kwargs["resume"])
@@ -264,10 +265,245 @@ class TestYoutubeCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             args = self._parse(["crawl", VIDEO_ID, "--yt", "--browser", "--wait", "3"])
             cfg = {"output": {"base_dir": tmp}, "crawl": {"default_max_pages": 0}}
-            with mock.patch("doublefinger.save_transcript"), \
+            with mock.patch("doublefinger.save_youtube", return_value=True), \
                  mock.patch("sys.stderr", new_callable=lambda: __import__("io").StringIO()) as err:
                 cmd_crawl(args, cfg)
             self.assertIn("--browser, --wait ignored with --yt", err.getvalue())
+
+
+    def test_max_pages_caps_playlist_videos(self):
+        from doublefinger import cmd_crawl
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._parse(["crawl", PLAYLIST_URL, "--yt", "--max-pages", "5"])
+            cfg = {"output": {"base_dir": tmp}, "crawl": {"default_max_pages": 0}}
+            with mock.patch("doublefinger.save_youtube", return_value=True) as save:
+                cmd_crawl(args, cfg)
+            self.assertEqual(save.call_args.kwargs["max_videos"], 5)
+
+    def test_incomplete_playlist_exits_with_status_1(self):
+        from doublefinger import cmd_crawl
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._parse(["crawl", PLAYLIST_URL, "--yt"])
+            cfg = {"output": {"base_dir": tmp}, "crawl": {"default_max_pages": 0}}
+            with mock.patch("doublefinger.save_youtube", return_value=False):
+                with self.assertRaises(SystemExit) as ctx:
+                    cmd_crawl(args, cfg)
+            self.assertEqual(ctx.exception.code, 1)
+
+
+PLAYLIST_ID = "PLabcDEF123"
+PLAYLIST_URL = f"https://www.youtube.com/playlist?list={PLAYLIST_ID}"
+OTHER_ID = "AbCdEfGhIjK"
+THIRD_ID = "ZZZZZZZZZZZ"
+
+
+class TestExtractPlaylistId(unittest.TestCase):
+    def _extract(self, url):
+        from youtube import extract_playlist_id
+        return extract_playlist_id(url)
+
+    def test_playlist_page(self):
+        self.assertEqual(self._extract(PLAYLIST_URL), PLAYLIST_ID)
+
+    def test_mobile_playlist_page(self):
+        self.assertEqual(self._extract(f"https://m.youtube.com/playlist?list={PLAYLIST_ID}"), PLAYLIST_ID)
+
+    def test_video_opened_from_playlist_is_a_video(self):
+        self.assertIsNone(self._extract(f"https://www.youtube.com/watch?v={VIDEO_ID}&list={PLAYLIST_ID}"))
+
+    def test_video_url_is_not_a_playlist(self):
+        self.assertIsNone(self._extract(f"https://youtu.be/{VIDEO_ID}"))
+
+    def test_other_host_is_rejected(self):
+        self.assertIsNone(self._extract(f"https://example.com/playlist?list={PLAYLIST_ID}"))
+
+    def test_playlist_page_without_list_is_rejected(self):
+        self.assertIsNone(self._extract("https://www.youtube.com/playlist"))
+
+
+def _api_for(*ids, missing=(), blocked=()):
+    """Stub API: one English track per video, except the given failures."""
+    import youtube
+
+    class Missing(youtube.CouldNotRetrieveTranscript):
+        cause = "Subtitles are disabled for this video"
+
+        def __init__(self):
+            Exception.__init__(self)
+
+    class Api:
+        def __init__(self):
+            self.calls = []
+
+        def list(self, video_id):
+            self.calls.append(video_id)
+            if video_id in blocked:
+                raise Blocked()
+            if video_id in missing:
+                raise Missing()
+            return [_track("en", "English (auto-generated)", True, [_snippet(f"text of {video_id}", 0)])]
+
+    return Api()
+
+
+class Blocked(Exception):
+    """Stands in for youtube_transcript_api.RequestBlocked."""
+
+
+class TestSavePlaylist(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        for patcher in (
+            mock.patch("youtube.fetch_video_info", return_value={"title": "A Talk"}),
+            mock.patch("youtube._BLOCKING_ERRORS", (Blocked,)),
+            mock.patch("builtins.print"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _save(self, ids, api, **kwargs):
+        from youtube import save_playlist
+        lister = lambda playlist_id: ("My list", list(ids))
+        return save_playlist(PLAYLIST_URL, self.dir, api=api, lister=lister, pause=0, **kwargs)
+
+    def test_one_note_per_video(self):
+        api = _api_for()
+        report = self._save([VIDEO_ID, OTHER_ID], api)
+        self.assertEqual(report["saved"], [VIDEO_ID, OTHER_ID])
+        for video_id in (VIDEO_ID, OTHER_ID):
+            content = (self.dir / f"{video_id}.md").read_text(encoding="utf-8")
+            self.assertIn(f"text of {video_id}", content)
+
+    def test_video_already_saved_by_another_playlist_is_not_fetched(self):
+        self._save([VIDEO_ID, OTHER_ID], _api_for())
+        api = _api_for()
+        report = self._save([OTHER_ID, THIRD_ID], api)
+        self.assertEqual(api.calls, [THIRD_ID])
+        self.assertEqual(report["skipped"], [OTHER_ID])
+        self.assertEqual(report["saved"], [THIRD_ID])
+
+    def test_note_present_without_manifest_entry_is_skipped(self):
+        (self.dir / f"{VIDEO_ID}.md").write_text("my own note", encoding="utf-8")
+        api = _api_for()
+        self._save([VIDEO_ID], api)
+        self.assertEqual(api.calls, [])
+        self.assertEqual((self.dir / f"{VIDEO_ID}.md").read_text(encoding="utf-8"), "my own note")
+
+    def test_video_listed_twice_is_fetched_once(self):
+        api = _api_for()
+        self._save([VIDEO_ID, VIDEO_ID, OTHER_ID], api)
+        self.assertEqual(api.calls, [VIDEO_ID, OTHER_ID])
+
+    def test_invalid_entries_are_ignored(self):
+        api = _api_for()
+        self._save([None, "short", VIDEO_ID], api)
+        self.assertEqual(api.calls, [VIDEO_ID])
+
+    def test_video_without_transcript_does_not_stop_the_run(self):
+        report = self._save([VIDEO_ID, OTHER_ID], _api_for(missing={VIDEO_ID}))
+        self.assertEqual(report["saved"], [OTHER_ID])
+        self.assertEqual(report["failed"], [(VIDEO_ID, "Subtitles are disabled for this video")])
+        self.assertFalse(report["stopped"])
+        self.assertFalse((self.dir / f"{VIDEO_ID}.md").exists())
+
+    def test_blocked_by_youtube_stops_the_run(self):
+        api = _api_for(blocked={OTHER_ID})
+        report = self._save([VIDEO_ID, OTHER_ID, THIRD_ID], api)
+        self.assertTrue(report["stopped"])
+        self.assertEqual(report["saved"], [VIDEO_ID])
+        self.assertEqual(api.calls, [VIDEO_ID, OTHER_ID])
+
+    def test_max_videos_counts_only_fetched_videos(self):
+        self._save([VIDEO_ID], _api_for())
+        api = _api_for()
+        report = self._save([VIDEO_ID, OTHER_ID, THIRD_ID], api, max_videos=1)
+        self.assertEqual(api.calls, [OTHER_ID])
+        self.assertEqual(report["skipped"], [VIDEO_ID])
+
+    def test_force_fetches_existing_notes_again(self):
+        self._save([VIDEO_ID], _api_for())
+        api = _api_for()
+        self._save([VIDEO_ID], api, resume=False)
+        self.assertEqual(api.calls, [VIDEO_ID])
+
+    def test_every_video_recorded_in_manifest(self):
+        from manifest import load_manifest
+        self._save([VIDEO_ID, OTHER_ID], _api_for())
+        pages = load_manifest(self.dir)["pages"]
+        self.assertEqual(
+            set(pages),
+            {f"https://www.youtube.com/watch?v={VIDEO_ID}", f"https://www.youtube.com/watch?v={OTHER_ID}"},
+        )
+
+    def test_pause_between_fetches_only(self):
+        from youtube import save_playlist
+        with mock.patch("youtube.time.sleep") as sleep:
+            save_playlist(PLAYLIST_URL, self.dir, api=_api_for(),
+                          lister=lambda pid: ("L", [VIDEO_ID, OTHER_ID]), pause=1.5)
+        sleep.assert_called_once_with(1.5)
+
+    def test_video_url_is_rejected(self):
+        from youtube import save_playlist
+        with self.assertRaises(SystemExit):
+            save_playlist(f"https://youtu.be/{VIDEO_ID}", self.dir, api=_api_for(), lister=lambda pid: ("L", []))
+
+
+class TestListPlaylist(unittest.TestCase):
+    def _ydl(self, info=None, error=None):
+        ydl = mock.MagicMock()
+        ydl.__enter__.return_value = ydl
+        if error:
+            ydl.extract_info.side_effect = error
+        else:
+            ydl.extract_info.return_value = info
+        return mock.MagicMock(YoutubeDL=mock.MagicMock(return_value=ydl))
+
+    def test_returns_title_and_ids_in_order(self):
+        from youtube import list_playlist
+        info = {"title": "My list", "entries": [{"id": VIDEO_ID}, {"id": OTHER_ID}]}
+        with mock.patch("youtube.yt_dlp", self._ydl(info)):
+            self.assertEqual(list_playlist(PLAYLIST_ID), ("My list", [VIDEO_ID, OTHER_ID]))
+
+    def test_unreadable_playlist_exits(self):
+        from youtube import list_playlist
+        with mock.patch("youtube.yt_dlp", self._ydl(error=Exception("ERROR: The playlist does not exist."))):
+            with self.assertRaises(SystemExit) as ctx:
+                list_playlist(PLAYLIST_ID)
+        self.assertIn("The playlist does not exist.", str(ctx.exception.code))
+
+    def test_missing_yt_dlp_exits(self):
+        from youtube import list_playlist
+        with mock.patch("youtube.yt_dlp", None):
+            with self.assertRaises(SystemExit):
+                list_playlist(PLAYLIST_ID)
+
+
+class TestSaveYoutube(unittest.TestCase):
+    def test_playlist_url_goes_to_save_playlist(self):
+        from youtube import save_youtube
+        report = {"saved": [VIDEO_ID], "skipped": [], "failed": [], "stopped": False}
+        with mock.patch("youtube.save_playlist", return_value=report) as playlist, \
+             mock.patch("youtube.save_transcript") as single:
+            self.assertTrue(save_youtube(PLAYLIST_URL, Path("/tmp"), max_videos=3))
+        playlist.assert_called_once()
+        self.assertEqual(playlist.call_args.kwargs["max_videos"], 3)
+        single.assert_not_called()
+
+    def test_failed_video_makes_the_playlist_incomplete(self):
+        from youtube import save_youtube
+        report = {"saved": [], "skipped": [], "failed": [(VIDEO_ID, "x")], "stopped": False}
+        with mock.patch("youtube.save_playlist", return_value=report):
+            self.assertFalse(save_youtube(PLAYLIST_URL, Path("/tmp")))
+
+    def test_video_url_with_list_parameter_saves_one_video(self):
+        from youtube import save_youtube
+        with mock.patch("youtube.save_playlist") as playlist, \
+             mock.patch("youtube.save_transcript") as single:
+            save_youtube(f"https://www.youtube.com/watch?v={VIDEO_ID}&list={PLAYLIST_ID}", Path("/tmp"))
+        single.assert_called_once()
+        playlist.assert_not_called()
 
 
 if __name__ == "__main__":

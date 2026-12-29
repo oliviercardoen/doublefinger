@@ -9,7 +9,7 @@ Exposes three sub-commands via argparse (stdlib only):
 Usage::
 
     python doublefinger.py crawl <url> [options]
-    python doublefinger.py crawl <youtube-url> --yt
+    python doublefinger.py crawl <youtube-video-or-playlist-url> --yt
     python doublefinger.py list
     python doublefinger.py merge <dir> [<dir> ...] --into <dest>
 """
@@ -23,7 +23,7 @@ from config import ConfigError, load_config, apply_overrides
 from crawler import derive_match_pattern, crawl_site
 from merge import merge_outputs, resolve_output_dir
 from outputs import derive_output_name, ensure_output_dir, list_outputs
-from youtube import OUTPUT_DIR_NAME as YOUTUBE_DIR_NAME, save_transcript
+from youtube import OUTPUT_DIR_NAME as YOUTUBE_DIR_NAME, save_youtube
 
 
 def cmd_crawl(args: argparse.Namespace, cfg: dict) -> None:
@@ -71,15 +71,19 @@ def cmd_crawl(args: argparse.Namespace, cfg: dict) -> None:
 
 
 def cmd_youtube(args: argparse.Namespace, cfg: dict) -> None:
-    """Execute ``crawl <url> --yt``: save a YouTube video's transcript.
+    """Execute ``crawl <url> --yt``: save YouTube transcripts.
 
-    The transcript goes to ``<base_dir>/com.youtube/<video-id>.md``, or into
-    ``--output-dir`` when given. Like a crawl, a video already recorded
-    there is skipped unless ``--force`` was given.
+    A video URL saves that video; a playlist URL saves every video of the
+    playlist. Each transcript goes to ``<base_dir>/com.youtube/<video-id>.md``,
+    or into ``--output-dir`` when given. A video whose note is already
+    there is skipped unless ``--force`` was given, so videos shared by
+    several playlists are fetched once.
 
+    ``--max-pages`` caps the number of videos fetched from a playlist.
     Flags that only make sense for crawling a site (``--match``,
-    ``--max-pages``, ``--browser``, ``--no-cache``, ``--wait``) are ignored,
-    with a notice.
+    ``--browser``, ``--no-cache``, ``--wait``) are ignored, with a notice.
+
+    Exits with status 1 when a video of a playlist could not be saved.
 
     Args:
         args: Parsed CLI arguments (from :func:`build_parser`).
@@ -89,7 +93,6 @@ def cmd_youtube(args: argparse.Namespace, cfg: dict) -> None:
         flag
         for flag, used in (
             ("--match", args.match),
-            ("--max-pages", args.max_pages is not None),
             ("--browser", args.browser),
             ("--no-cache", args.no_cache),
             ("--wait", args.wait),
@@ -105,7 +108,9 @@ def cmd_youtube(args: argparse.Namespace, cfg: dict) -> None:
         output_dir = Path(cfg["output"]["base_dir"]) / YOUTUBE_DIR_NAME
 
     ensure_output_dir(output_dir)
-    save_transcript(args.url, output_dir, resume=not args.force)
+    max_videos = args.max_pages if args.max_pages is not None else cfg["crawl"]["default_max_pages"]
+    if not save_youtube(args.url, output_dir, resume=not args.force, max_videos=max_videos):
+        sys.exit(1)
 
 
 def cmd_list(args: argparse.Namespace, cfg: dict) -> None:
@@ -230,8 +235,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--yt",
         action="store_true",
         help=(
-            "Treat the URL as a YouTube video: save its transcript as "
-            "com.youtube/<video-id>.md instead of crawling"
+            "Treat the URL as a YouTube video or playlist: save each "
+            "video's transcript as com.youtube/<video-id>.md instead of "
+            "crawling. With a playlist, --max-pages caps the videos fetched"
         ),
     )
     crawl_p.add_argument("--match", help="URL glob pattern to follow links")

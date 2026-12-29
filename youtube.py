@@ -1,5 +1,9 @@
 """YouTube transcript download for doublefinger (``crawl <url> --yt``).
 
+A video URL saves that video's transcript; a playlist URL
+(``…/playlist?list=…``) saves one note per video of the playlist, listed
+with yt-dlp without downloading anything.
+
 Fetches a video's transcript with youtube-transcript-api — which reads the
 captions YouTube already serves to its player, so no API key and no
 headless browser are needed — and writes it as one Markdown file named
@@ -19,12 +23,17 @@ The title and channel come from YouTube's public oEmbed endpoint. If that
 request fails, the transcript is still saved, titled with the video ID.
 
 Transcripts are recorded in the directory's ``.doublefinger.json``
-manifest like crawled pages, so ``list`` and ``merge`` treat them alike and
-a second run on the same video is skipped unless ``--force`` is given.
+manifest like crawled pages, so ``list`` and ``merge`` treat them alike.
+
+No duplicates: a video is known by its ID and its note by that ID, so a
+video whose ``<id>.md`` is already in the directory is skipped — whether it
+came from a single run, another playlist, or was put there by hand — unless
+``--force`` is given.
 """
 
 import json
 import re
+import time
 from datetime import date
 from pathlib import Path
 from urllib.error import URLError
@@ -44,7 +53,22 @@ except ImportError:
     class CouldNotRetrieveTranscript(Exception):
         """Placeholder so ``except`` clauses work without the library."""
 
-from manifest import is_recorded, load_manifest, record_page, save_manifest
+try:
+    # Rate limit and IP ban: YouTube refusing the client, not one video
+    # lacking captions.
+    from youtube_transcript_api import IpBlocked, RequestBlocked
+
+    _BLOCKING_ERRORS = (RequestBlocked, IpBlocked)
+except ImportError:
+    _BLOCKING_ERRORS = ()
+
+try:
+    import yt_dlp
+except ImportError:
+    # Only playlists need it, to list their videos.
+    yt_dlp = None
+
+from manifest import load_manifest, record_page, save_manifest
 from outputs import normalize_url
 
 # Directory, under the configured base_dir, that receives every transcript.
@@ -53,6 +77,10 @@ OUTPUT_DIR_NAME = "com.youtube"
 # Transcript lines are grouped into paragraphs of about this many seconds,
 # each opened by a timestamp linking back to that moment of the video.
 PARAGRAPH_SECONDS = 60
+
+# Pause between two videos of a playlist, so a long playlist does not hit
+# YouTube with a burst of requests (which is what gets an IP blocked).
+PAUSE_SECONDS = 1.0
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _YOUTUBE_HOSTS = {
@@ -64,6 +92,7 @@ _YOUTUBE_HOSTS = {
     "www.youtube-nocookie.com",
 }
 _SHORT_HOSTS = {"youtu.be", "www.youtu.be"}
+_PLAYLIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,}$")
 # Path prefixes followed by the video ID: /shorts/<id>, /live/<id>, …
 _ID_PATH_PREFIXES = {"shorts", "live", "embed", "v"}
 
@@ -110,6 +139,33 @@ def extract_video_id(url: str):
     if candidate and _VIDEO_ID_RE.match(candidate):
         return candidate
     return None
+
+
+def _playlist_param(url: str):
+    """Return the ``list=`` value of a YouTube URL, or ``None``."""
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").lower()
+    if host not in _YOUTUBE_HOSTS and host not in _SHORT_HOSTS:
+        return None
+    value = (parse_qs(parsed.query).get("list") or [None])[0]
+    return value if value and _PLAYLIST_ID_RE.match(value) else None
+
+
+def extract_playlist_id(url: str):
+    """Return the playlist ID of a YouTube *playlist* URL, or ``None``.
+
+    Only the playlist page itself counts::
+
+        https://www.youtube.com/playlist?list=PLxyz  →  PLxyz
+
+    A video opened from a playlist (``watch?v=…&list=…``) is a video URL:
+    it saves that one video, as before. :func:`save_transcript` then points
+    at the playlist URL to use for the whole playlist.
+    """
+    parsed = urlparse(url.strip())
+    if parsed.path.rstrip("/") != "/playlist":
+        return None
+    return _playlist_param(url)
 
 
 def watch_url(video_id: str) -> str:
@@ -253,6 +309,68 @@ def build_markdown(
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+class TranscriptError(Exception):
+    """A video's transcript could not be saved.
+
+    Attributes:
+        blocked: True when YouTube refused the request itself (rate limit or
+            IP ban) rather than lacking a transcript for this video. Every
+            following request would fail the same way, so a playlist run
+            stops there.
+    """
+
+    def __init__(self, message: str, blocked: bool = False):
+        super().__init__(message)
+        self.blocked = blocked
+
+
+def _new_api():
+    """Return a ``YouTubeTranscriptApi``, or exit if the library is missing."""
+    if YouTubeTranscriptApi is None:
+        raise SystemExit("youtube-transcript-api is missing: run ./install.sh to install dependencies.")
+    return YouTubeTranscriptApi()
+
+
+def _note_path(output_dir: Path, video_id: str) -> Path:
+    """Return the path of a video's note: ``<output_dir>/<video-id>.md``."""
+    return output_dir / f"{video_id}.md"
+
+
+def _fetch_and_write(video_id: str, output_dir: Path, manifest: dict, api) -> Path:
+    """Fetch one video's transcript, write its note, record it in ``manifest``.
+
+    The manifest is saved after the note is written, so an interrupted
+    playlist run stays resumable video by video.
+
+    Returns:
+        The path of the note written.
+
+    Raises:
+        TranscriptError: If YouTube provides no transcript for the video, or
+            refuses the request.
+    """
+    try:
+        transcript = pick_transcript(api.list(video_id))
+        fetched = transcript.fetch()
+    except _BLOCKING_ERRORS as exc:
+        raise TranscriptError(f"YouTube is blocking requests from this IP ({type(exc).__name__})", blocked=True) from exc
+    except CouldNotRetrieveTranscript as exc:
+        raise TranscriptError(getattr(exc, "cause", "") or type(exc).__name__) from exc
+    except LookupError as exc:
+        raise TranscriptError(str(exc)) from exc
+
+    info = fetch_video_info(video_id)
+    content = build_markdown(video_id, fetched, info, transcript.language, date.today())
+    path = _note_path(output_dir, video_id)
+    path.write_text(content, encoding="utf-8")
+
+    record_page(manifest, watch_url(video_id), path.name, content, [])
+    save_manifest(output_dir, manifest)
+
+    print(f"Saved \"{info.get('title') or video_id}\" ({transcript.language}) → {path}")
+    return path
+
+
 def save_transcript(url: str, output_dir: Path, resume: bool = True, api=None):
     """Fetch a video's transcript and write it to ``output_dir/<id>.md``.
 
@@ -260,15 +378,14 @@ def save_transcript(url: str, output_dir: Path, resume: bool = True, api=None):
         url: A YouTube video URL (any form accepted by
             :func:`extract_video_id`) or a bare video ID.
         output_dir: Directory to write into. Must already exist.
-        resume: When ``True`` (the default), a video already recorded in
-            the directory's manifest, with its file still present, is not
-            fetched again.
+        resume: When ``True`` (the default), a video whose note is already
+            in ``output_dir`` is not fetched again.
         api: A ``YouTubeTranscriptApi`` instance; one is created when
             omitted. Tests pass a stub.
 
     Returns:
         The path of the Markdown file, or ``None`` when the video was
-        skipped because it is already recorded.
+        skipped because its note is already there.
 
     Raises:
         SystemExit: If ``url`` is not a YouTube video, if
@@ -279,38 +396,186 @@ def save_transcript(url: str, output_dir: Path, resume: bool = True, api=None):
     if video_id is None:
         raise SystemExit(f"Not a YouTube video URL: {url}")
 
-    page_url = watch_url(video_id)
-    filename = f"{video_id}.md"
-    path = output_dir / filename
+    playlist_id = _playlist_param(url)
+    if playlist_id:
+        print(f"Note: this video is part of a playlist; to save all of it, use "
+              f"https://www.youtube.com/playlist?list={playlist_id}")
 
-    # Always loaded, even under --force: forcing means "fetch this video
-    # again", not "forget every other video recorded here".
-    manifest = load_manifest(output_dir)
-    if resume and is_recorded(manifest, page_url, output_dir):
+    path = _note_path(output_dir, video_id)
+    if resume and path.exists():
         print(f"Already saved: {path} (use --force to fetch it again)")
         return None
 
-    if api is None:
-        if YouTubeTranscriptApi is None:
-            raise SystemExit("youtube-transcript-api is missing: run ./install.sh to install dependencies.")
-        api = YouTubeTranscriptApi()
-
-    print(f"Fetching transcript: {page_url}")
+    api = api or _new_api()
+    print(f"Fetching transcript: {watch_url(video_id)}")
+    # Always loaded, even under --force: forcing means "fetch this video
+    # again", not "forget every other video recorded here".
+    manifest = load_manifest(output_dir)
     try:
-        transcript = pick_transcript(api.list(video_id))
-        fetched = transcript.fetch()
-    except CouldNotRetrieveTranscript as exc:
-        cause = getattr(exc, "cause", "") or type(exc).__name__
-        raise SystemExit(f"No transcript for {video_id}: {cause}") from exc
-    except LookupError as exc:
+        return _fetch_and_write(video_id, output_dir, manifest, api)
+    except TranscriptError as exc:
         raise SystemExit(f"No transcript for {video_id}: {exc}") from exc
 
-    info = fetch_video_info(video_id)
-    content = build_markdown(video_id, fetched, info, transcript.language, date.today())
-    path.write_text(content, encoding="utf-8")
 
-    record_page(manifest, page_url, filename, content, [])
-    save_manifest(output_dir, manifest)
+class _SilentLogger:
+    """yt-dlp logger that drops everything.
 
-    print(f"Saved \"{info.get('title') or video_id}\" ({transcript.language}) → {path}")
-    return path
+    yt-dlp prints its errors to stderr even when quiet; list_playlist
+    reports them itself, once, in doublefinger's own words.
+    """
+
+    def debug(self, msg):
+        pass
+
+    info = warning = error = debug
+
+
+def list_playlist(playlist_id: str):
+    """Return a playlist's title and the IDs of its videos, in order.
+
+    Reads the playlist with yt-dlp in "flat" mode: only the list is fetched,
+    no video is downloaded or even opened, and YouTube's pagination is
+    followed, so playlists of any length come back whole.
+
+    Args:
+        playlist_id: The ``list=`` value of the playlist URL.
+
+    Returns:
+        A ``(title, video_ids)`` tuple.
+
+    Raises:
+        SystemExit: If yt-dlp is not installed or cannot read the playlist
+            (private, deleted, or a personal list such as Watch Later that
+            needs a signed-in account).
+    """
+    if yt_dlp is None:
+        raise SystemExit("yt-dlp is missing: run ./install.sh to install dependencies.")
+
+    options = {
+        "extract_flat": "in_playlist",
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "logger": _SilentLogger(),
+    }
+    url = f"https://www.youtube.com/playlist?list={playlist_id}"
+    try:
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:  # yt-dlp raises DownloadError and friends
+        message = str(exc).removeprefix("ERROR: ").strip()
+        raise SystemExit(f"Cannot read playlist {playlist_id}: {message}") from exc
+
+    entries = (info or {}).get("entries") or []
+    ids = [entry.get("id") for entry in entries if isinstance(entry, dict)]
+    return (info or {}).get("title") or playlist_id, ids
+
+
+def save_playlist(
+    url: str,
+    output_dir: Path,
+    resume: bool = True,
+    max_videos: int = 0,
+    api=None,
+    lister=list_playlist,
+    pause: float = PAUSE_SECONDS,
+) -> dict:
+    """Save the transcript of every video of a playlist, one note per video.
+
+    Notes go to ``output_dir/<video-id>.md``, the same file a single
+    ``--yt`` run on that video writes. A video whose note is already there
+    is skipped, whichever playlist or single run produced it: a video found
+    in several playlists is fetched once. A video listed twice in the same
+    playlist is handled once.
+
+    A video without a transcript (captions disabled, private, deleted) is
+    reported and the run goes on. If YouTube starts refusing requests from
+    this IP, the run stops: the videos saved so far stay saved, and a later
+    run picks up where this one ended.
+
+    Args:
+        url: A playlist URL (``…/playlist?list=…``).
+        output_dir: Directory to write into. Must already exist.
+        resume: When ``False`` (``--force``), notes already present are
+            fetched again.
+        max_videos: Stop after fetching this many videos; ``0`` means no
+            limit. Skipped videos do not count.
+        api: A ``YouTubeTranscriptApi``; created when needed if omitted.
+        lister: Function returning ``(title, video_ids)`` for a playlist
+            ID. Tests pass a stub.
+        pause: Seconds to wait between two fetches, to stay polite with
+            YouTube over long playlists.
+
+    Returns:
+        A report dict: ``title``, ``saved``, ``skipped``, ``failed`` (a list
+        of ``(video_id, reason)``), and ``stopped`` (True when the run ended
+        early because YouTube blocked it).
+
+    Raises:
+        SystemExit: If ``url`` is not a playlist URL or the playlist cannot
+            be read.
+    """
+    playlist_id = extract_playlist_id(url)
+    if playlist_id is None:
+        raise SystemExit(f"Not a YouTube playlist URL: {url}")
+
+    title, listed = lister(playlist_id)
+    video_ids = []
+    for video_id in listed:
+        if video_id and _VIDEO_ID_RE.match(video_id) and video_id not in video_ids:
+            video_ids.append(video_id)
+    total = len(video_ids)
+    print(f"Playlist \"{title}\": {total} video(s) → {output_dir}")
+
+    report = {"title": title, "saved": [], "skipped": [], "failed": [], "stopped": False}
+    manifest = load_manifest(output_dir)
+    fetched = 0
+
+    for index, video_id in enumerate(video_ids, start=1):
+        if resume and _note_path(output_dir, video_id).exists():
+            report["skipped"].append(video_id)
+            continue
+        if max_videos and fetched >= max_videos:
+            break
+        if fetched and pause:
+            time.sleep(pause)
+        fetched += 1
+
+        api = api or _new_api()
+        print(f"[{index}/{total}] {watch_url(video_id)}")
+        try:
+            _fetch_and_write(video_id, output_dir, manifest, api)
+            report["saved"].append(video_id)
+        except TranscriptError as exc:
+            report["failed"].append((video_id, str(exc)))
+            print(f"  no transcript: {exc}")
+            if exc.blocked:
+                report["stopped"] = True
+                print("Stopping: YouTube is refusing requests from this IP. "
+                      "Run the same command later; saved videos will be skipped.")
+                break
+
+    print(
+        f"\nPlaylist \"{title}\": {len(report['saved'])} saved, "
+        f"{len(report['skipped'])} already in {output_dir}, "
+        f"{len(report['failed'])} without transcript."
+    )
+    return report
+
+
+def save_youtube(url: str, output_dir: Path, resume: bool = True, max_videos: int = 0) -> bool:
+    """Save the transcript(s) behind a YouTube URL: a playlist or one video.
+
+    A playlist URL (``…/playlist?list=…``) saves every video of it; any
+    other YouTube URL saves that one video, even when it carries a
+    ``list=`` parameter (it was opened from a playlist).
+
+    Returns:
+        True when everything asked for was saved or already present;
+        False when at least one video of a playlist could not be saved.
+    """
+    if extract_playlist_id(url):
+        report = save_playlist(url, output_dir, resume=resume, max_videos=max_videos)
+        return not report["failed"]
+    save_transcript(url, output_dir, resume=resume)
+    return True
