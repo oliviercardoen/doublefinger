@@ -98,14 +98,14 @@ except ImportError:
     # Only playlists need it, to list their videos.
     yt_dlp = None
 
-from manifest import (
+from .manifest import (
     load_manifest,
     record_page,
     record_unavailable,
     save_manifest,
     unavailable_entry,
 )
-from outputs import normalize_url
+from .outputs import normalize_url
 
 # Directory, under the configured base_dir, that receives every transcript.
 OUTPUT_DIR_NAME = "com.youtube"

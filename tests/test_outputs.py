@@ -7,7 +7,7 @@ from pathlib import Path
 
 class TestOutputDirName(unittest.TestCase):
     def _derive(self, url):
-        from outputs import derive_output_name
+        from doublefinger.outputs import derive_output_name
         return derive_output_name(url)
 
     def test_url_with_path_segment(self):
@@ -43,7 +43,7 @@ class TestOutputDirName(unittest.TestCase):
 
 class TestPageFilename(unittest.TestCase):
     def _filename(self, url):
-        from outputs import derive_page_filename
+        from doublefinger.outputs import derive_page_filename
         return derive_page_filename(url)
 
     def test_nested_page_path(self):
@@ -69,7 +69,7 @@ class TestPageFilename(unittest.TestCase):
 
 class TestOutputDirectory(unittest.TestCase):
     def test_output_dir_created_if_missing(self):
-        from outputs import ensure_output_dir
+        from doublefinger.outputs import ensure_output_dir
         with tempfile.TemporaryDirectory() as tmpdir:
             new_dir = Path(tmpdir) / "new_subdir"
             self.assertFalse(new_dir.exists())
@@ -77,7 +77,7 @@ class TestOutputDirectory(unittest.TestCase):
             self.assertTrue(new_dir.exists())
 
     def test_list_command_returns_metadata(self):
-        from outputs import list_outputs
+        from doublefinger.outputs import list_outputs
         with tempfile.TemporaryDirectory() as base:
             base_path = Path(base)
             crawl_dir = base_path / "com.example"
@@ -96,7 +96,7 @@ class TestOutputDirectory(unittest.TestCase):
 
 class TestNormalizeUrl(unittest.TestCase):
     def _norm(self, url):
-        from outputs import normalize_url
+        from doublefinger.outputs import normalize_url
         return normalize_url(url)
 
     def test_trailing_slash_removed(self):
@@ -162,7 +162,7 @@ class TestNormalizeUrl(unittest.TestCase):
 
 class TestPageFilenameNormalization(unittest.TestCase):
     def _filename(self, url):
-        from outputs import derive_page_filename
+        from doublefinger.outputs import derive_page_filename
         return derive_page_filename(url)
 
     def test_url_variants_produce_one_filename(self):
@@ -179,7 +179,7 @@ class TestPageFilenameNormalization(unittest.TestCase):
                             self._filename("https://example.com/blog"))
 
     def test_very_long_path_is_truncated_with_digest(self):
-        from outputs import MAX_STEM_LENGTH
+        from doublefinger.outputs import MAX_STEM_LENGTH
         url = "https://example.com/" + "/".join(f"segment{i}" for i in range(60))
         name = self._filename(url)
         self.assertTrue(name.endswith(".md"))
@@ -193,7 +193,7 @@ class TestPageFilenameNormalization(unittest.TestCase):
 
 class TestIsOtherLanguage(unittest.TestCase):
     def _other(self, path, lang="en"):
-        from outputs import is_other_language
+        from doublefinger.outputs import is_other_language
         return is_other_language("https://example.com" + path, lang)
 
     def test_path_and_query_languages(self):

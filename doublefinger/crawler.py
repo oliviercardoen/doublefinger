@@ -25,7 +25,7 @@ except ImportError:
     AsyncWebCrawler = None
     CrawlerRunConfig = None
 
-from manifest import (
+from .manifest import (
     is_duplicate,
     is_recorded,
     load_manifest,
@@ -37,7 +37,7 @@ from manifest import (
     saved_texts,
     text_hash,
 )
-from outputs import derive_page_filename, is_other_language, normalize_url
+from .outputs import derive_page_filename, is_other_language, normalize_url
 
 
 def derive_match_pattern(url: str) -> str:
@@ -194,7 +194,7 @@ async def crawl_site(
         SystemExit: If Crawl4AI is not installed.
     """
     if AsyncWebCrawler is None:
-        raise SystemExit("Run ./build.sh to install dependencies.")
+        raise SystemExit("crawl4ai is missing: run ./install.sh to install dependencies.")
 
     crawler_kwargs = {}
     if use_browser:

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 class TestUrlPatternDerivation(unittest.TestCase):
     def _pattern(self, url):
-        from crawler import derive_match_pattern
+        from doublefinger.crawler import derive_match_pattern
         return derive_match_pattern(url)
 
     def test_url_with_path_segment(self):
@@ -45,10 +45,10 @@ class TestCrawlerFailedPage(unittest.TestCase):
             mock_crawler_instance.__aexit__ = AsyncMock(return_value=False)
             mock_crawler_instance.arun = AsyncMock(return_value=mock_result)
 
-            with patch("crawler.AsyncWebCrawler", return_value=mock_crawler_instance), \
-                 patch("crawler.CrawlerRunConfig", return_value=MagicMock()):
+            with patch("doublefinger.crawler.AsyncWebCrawler", return_value=mock_crawler_instance), \
+                 patch("doublefinger.crawler.CrawlerRunConfig", return_value=MagicMock()):
                 import warnings
-                from crawler import crawl_site
+                from doublefinger.crawler import crawl_site
 
                 with self.assertWarns(UserWarning):
                     asyncio.run(
@@ -82,9 +82,9 @@ class TestCrawlerMaxPages(unittest.TestCase):
             mock_crawler_instance.__aexit__ = AsyncMock(return_value=False)
             mock_crawler_instance.arun = AsyncMock(return_value=mock_result)
 
-            with patch("crawler.AsyncWebCrawler", return_value=mock_crawler_instance), \
-                 patch("crawler.CrawlerRunConfig", return_value=MagicMock()):
-                from crawler import crawl_site
+            with patch("doublefinger.crawler.AsyncWebCrawler", return_value=mock_crawler_instance), \
+                 patch("doublefinger.crawler.CrawlerRunConfig", return_value=MagicMock()):
+                from doublefinger.crawler import crawl_site
 
                 asyncio.run(
                     crawl_site(
@@ -103,7 +103,7 @@ class TestCrawlerMaxPages(unittest.TestCase):
 class TestWaitConfig(unittest.TestCase):
     def test_wait_default_is_zero(self):
         """derive_wait_config returns 0.0 when wait=0 (no delay)."""
-        from crawler import derive_wait_config
+        from doublefinger.crawler import derive_wait_config
         self.assertEqual(derive_wait_config(0), 0.0)
 
     def test_wait_passed_to_crawl4ai(self):
@@ -127,9 +127,9 @@ class TestWaitConfig(unittest.TestCase):
 
             mock_run_config = MagicMock()
 
-            with patch("crawler.AsyncWebCrawler", return_value=mock_crawler_instance), \
-                 patch("crawler.CrawlerRunConfig", return_value=mock_run_config) as mock_cfg_cls:
-                from crawler import crawl_site
+            with patch("doublefinger.crawler.AsyncWebCrawler", return_value=mock_crawler_instance), \
+                 patch("doublefinger.crawler.CrawlerRunConfig", return_value=mock_run_config) as mock_cfg_cls:
+                from doublefinger.crawler import crawl_site
 
                 asyncio.run(
                     crawl_site(
@@ -150,7 +150,7 @@ class TestWaitConfig(unittest.TestCase):
 
 class TestWaitCli(unittest.TestCase):
     def _parse(self, argv):
-        from doublefinger import build_parser
+        from doublefinger.cli import build_parser
         return build_parser().parse_args(argv)
 
     def test_cli_wait_flag_parsed_correctly(self):
@@ -207,7 +207,7 @@ def _mock_crawler(site):
 
 def _run(instance, output_dir, **kwargs):
     """Run crawl_site against a mock crawler with sensible test defaults."""
-    from crawler import crawl_site
+    from doublefinger.crawler import crawl_site
     options = {
         "seed_url": "https://example.com/docs/",
         "match_pattern": "https://example.com/docs/**",
@@ -217,8 +217,8 @@ def _run(instance, output_dir, **kwargs):
         "no_cache": False,
     }
     options.update(kwargs)
-    with patch("crawler.AsyncWebCrawler", return_value=instance), \
-         patch("crawler.CrawlerRunConfig", return_value=MagicMock()):
+    with patch("doublefinger.crawler.AsyncWebCrawler", return_value=instance), \
+         patch("doublefinger.crawler.CrawlerRunConfig", return_value=MagicMock()):
         asyncio.run(crawl_site(**options))
 
 
@@ -346,7 +346,7 @@ class TestCrawlerResume(unittest.TestCase):
             output_dir = Path(tmpdir)
             _run(_mock_crawler(SITE), output_dir)
 
-            from manifest import load_manifest
+            from doublefinger.manifest import load_manifest
             pages = load_manifest(output_dir)["pages"]
             self.assertEqual(set(pages), {SEED, API})
             self.assertEqual(pages[SEED]["file"], "docs.md")
@@ -427,7 +427,7 @@ class TestDuplicateContent(unittest.TestCase):
     def test_known_duplicate_is_not_fetched_again(self):
         import tempfile
         from pathlib import Path
-        from manifest import load_manifest
+        from doublefinger.manifest import load_manifest
 
         copy = f"{SEED}/copy"
         site = {
@@ -449,7 +449,7 @@ class TestDuplicateContent(unittest.TestCase):
     def test_pages_saved_by_an_older_version_are_compared(self):
         import tempfile
         from pathlib import Path
-        from manifest import load_manifest, save_manifest
+        from doublefinger.manifest import load_manifest, save_manifest
 
         with tempfile.TemporaryDirectory() as tmpdir:
             output_dir = Path(tmpdir)
@@ -482,7 +482,7 @@ class TestDuplicateContent(unittest.TestCase):
 
 class TestFilterCli(unittest.TestCase):
     def _parse(self, *argv):
-        from doublefinger import build_parser
+        from doublefinger.cli import build_parser
         return build_parser().parse_args(["crawl", "https://example.com", *argv])
 
     def test_defaults(self):
@@ -500,10 +500,10 @@ class TestFilterCli(unittest.TestCase):
 
     def test_flags_reach_the_crawler(self):
         import tempfile
-        from doublefinger import cmd_crawl
+        from doublefinger.cli import cmd_crawl
 
         with tempfile.TemporaryDirectory() as tmpdir, \
-             patch("doublefinger.crawl_site", new_callable=AsyncMock) as crawl:
+             patch("doublefinger.cli.crawl_site", new_callable=AsyncMock) as crawl:
             args = self._parse("--exclude", "*.md", "--lang", "en", "--output-dir", tmpdir)
             cmd_crawl(args, {"output": {"base_dir": tmpdir},
                              "crawl": {"default_max_pages": 0}})
@@ -513,7 +513,7 @@ class TestFilterCli(unittest.TestCase):
 
 class TestResumeCli(unittest.TestCase):
     def _parse(self, argv):
-        from doublefinger import build_parser
+        from doublefinger.cli import build_parser
         return build_parser().parse_args(argv)
 
     def test_resume_is_the_default(self):

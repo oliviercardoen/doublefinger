@@ -1,4 +1,0 @@
-crawl4ai
-youtube-transcript-api
-yt-dlp
-tomli; python_version < "3.11"

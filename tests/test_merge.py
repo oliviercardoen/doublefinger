@@ -5,13 +5,13 @@ from pathlib import Path
 
 def _crawl_dir(base, name, pages):
     """Build a crawl directory from {url: (filename, content, crawled_at)}."""
-    from manifest import new_manifest, save_manifest
+    from doublefinger.manifest import new_manifest, save_manifest
     directory = Path(base) / name
     directory.mkdir(parents=True)
     manifest = new_manifest()
     for url, (filename, content, crawled_at) in pages.items():
         (directory / filename).write_text(content, encoding="utf-8")
-        from manifest import content_hash
+        from doublefinger.manifest import content_hash
         manifest["pages"][url] = {
             "file": filename,
             "sha256": content_hash(content),
@@ -28,7 +28,7 @@ def _names(directory):
 
 class TestResolveOutputDir(unittest.TestCase):
     def test_bare_name_resolved_under_base_dir(self):
-        from merge import resolve_output_dir
+        from doublefinger.merge import resolve_output_dir
         base = Path("/home/user/Downloads")
         self.assertEqual(
             resolve_output_dir("com.example.docs", base),
@@ -36,7 +36,7 @@ class TestResolveOutputDir(unittest.TestCase):
         )
 
     def test_absolute_path_used_as_is(self):
-        from merge import resolve_output_dir
+        from doublefinger.merge import resolve_output_dir
         self.assertEqual(
             resolve_output_dir("/tmp/my-crawl", Path("/home/user/Downloads")),
             Path("/tmp/my-crawl"),
@@ -46,7 +46,7 @@ class TestResolveOutputDir(unittest.TestCase):
 class TestMergeDeduplication(unittest.TestCase):
     def test_same_url_in_two_directories_yields_one_file(self):
         """The root crawl and the section crawl both hold /docs/intro."""
-        from merge import merge_outputs
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "com.site", {
                 "https://site.com/docs/intro": ("docs-intro.md", "# Intro", "2026-08-01T10:00:00"),
@@ -65,7 +65,7 @@ class TestMergeDeduplication(unittest.TestCase):
             self.assertEqual(len(report["skipped_identical"]), 1)
 
     def test_identical_content_under_different_urls_is_deduplicated(self):
-        from merge import merge_outputs
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "one", {
                 "https://site.com/a": ("a.md", "# Same", "2026-08-01T10:00:00"),
@@ -81,7 +81,7 @@ class TestMergeDeduplication(unittest.TestCase):
             self.assertEqual(len(report["skipped_identical"]), 1)
 
     def test_newer_copy_of_a_changed_page_wins(self):
-        from merge import merge_outputs
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "old", {
                 "https://site.com/docs": ("docs.md", "# Old text", "2026-08-01T10:00:00"),
@@ -97,7 +97,7 @@ class TestMergeDeduplication(unittest.TestCase):
             self.assertEqual(len(report["replaced_older"]), 1)
 
     def test_older_copy_does_not_overwrite_a_newer_one(self):
-        from merge import merge_outputs
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             new = _crawl_dir(base, "new", {
                 "https://site.com/docs": ("docs.md", "# New text", "2026-08-02T10:00:00"),
@@ -116,7 +116,7 @@ class TestMergeDeduplication(unittest.TestCase):
 class TestMergeConflicts(unittest.TestCase):
     def test_different_pages_claiming_one_filename_are_both_kept(self):
         """A filename collision must never silently drop a page."""
-        from merge import merge_outputs
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "one", {
                 "https://site.com/a_b": ("a-b.md", "# Underscore", "2026-08-01T10:00:00"),
@@ -134,7 +134,7 @@ class TestMergeConflicts(unittest.TestCase):
             self.assertEqual(contents, {"# Underscore", "# Hyphen"})
 
     def test_files_without_a_manifest_are_merged_by_content(self):
-        from merge import merge_outputs
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = Path(base) / "legacy-one"
             a.mkdir()
@@ -152,7 +152,7 @@ class TestMergeConflicts(unittest.TestCase):
 
 class TestMergeDestination(unittest.TestCase):
     def test_existing_destination_content_is_preserved(self):
-        from merge import merge_outputs
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             dest = _crawl_dir(base, "merged", {
                 "https://site.com/kept": ("kept.md", "# Kept", "2026-08-01T10:00:00"),
@@ -168,8 +168,8 @@ class TestMergeDestination(unittest.TestCase):
 
     def test_merged_directory_carries_a_manifest(self):
         """The destination must stay resumable by a later crawl."""
-        from manifest import load_manifest
-        from merge import merge_outputs
+        from doublefinger.manifest import load_manifest
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "one", {
                 "https://site.com/a": ("a.md", "# A", "2026-08-01T10:00:00"),
@@ -183,8 +183,8 @@ class TestMergeDestination(unittest.TestCase):
             self.assertEqual(pages["https://site.com/a"]["file"], "a.md")
 
     def test_renamed_page_is_recorded_under_its_new_filename(self):
-        from manifest import load_manifest
-        from merge import merge_outputs
+        from doublefinger.manifest import load_manifest
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "one", {
                 "https://site.com/a_b": ("a-b.md", "# One", "2026-08-01T10:00:00"),
@@ -201,7 +201,7 @@ class TestMergeDestination(unittest.TestCase):
                 self.assertTrue((dest / entry["file"]).exists(), f"missing file for {url}")
 
     def test_dry_run_writes_nothing(self):
-        from merge import merge_outputs
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "one", {
                 "https://site.com/a": ("a.md", "# A", "2026-08-01T10:00:00"),
@@ -215,7 +215,7 @@ class TestMergeDestination(unittest.TestCase):
             self.assertEqual(len(report["copied"]), 1)
 
     def test_sources_are_left_untouched(self):
-        from merge import merge_outputs
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "one", {
                 "https://site.com/a": ("a.md", "# A", "2026-08-01T10:00:00"),
@@ -230,7 +230,7 @@ class TestMergeDestination(unittest.TestCase):
 
 class TestMergeErrors(unittest.TestCase):
     def test_missing_source_exits_with_a_clear_message(self):
-        from merge import merge_outputs
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             missing = Path(base) / "nope"
             with self.assertRaises(SystemExit) as ctx:
@@ -238,7 +238,7 @@ class TestMergeErrors(unittest.TestCase):
             self.assertIn("Not a crawl directory", str(ctx.exception))
 
     def test_destination_cannot_also_be_a_source(self):
-        from merge import merge_outputs
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "one", {
                 "https://site.com/a": ("a.md", "# A", "2026-08-01T10:00:00"),
@@ -250,7 +250,7 @@ class TestMergeErrors(unittest.TestCase):
 
 class TestMergeCli(unittest.TestCase):
     def _parse(self, argv):
-        from doublefinger import build_parser
+        from doublefinger.cli import build_parser
         return build_parser().parse_args(argv)
 
     def test_merge_accepts_several_sources_and_a_destination(self):
@@ -274,14 +274,14 @@ class TestMergeUnavailable(unittest.TestCase):
     OTHER = "https://www.youtube.com/watch?v=AbCdEfGhIjK"
 
     def _mark(self, directory, url, reason):
-        from manifest import load_manifest, record_unavailable, save_manifest
+        from doublefinger.manifest import load_manifest, record_unavailable, save_manifest
         manifest = load_manifest(directory)
         record_unavailable(manifest, url, reason)
         save_manifest(directory, manifest)
 
     def test_duplicate_records_survive_a_merge(self):
-        from manifest import load_manifest, record_duplicate, record_page, save_manifest
-        from merge import merge_outputs
+        from doublefinger.manifest import load_manifest, record_duplicate, record_page, save_manifest
+        from doublefinger.merge import merge_outputs
 
         with tempfile.TemporaryDirectory() as tmpdir:
             source, dest = Path(tmpdir) / "a", Path(tmpdir) / "b"
@@ -296,8 +296,8 @@ class TestMergeUnavailable(unittest.TestCase):
             self.assertEqual(entry["duplicate_of"], "https://example.com/x")
 
     def test_unavailable_entries_survive_a_merge(self):
-        from manifest import load_manifest, unavailable_entry
-        from merge import merge_outputs
+        from doublefinger.manifest import load_manifest, unavailable_entry
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "a", {})
             self._mark(a, self.URL, "Subtitles are disabled for this video")
@@ -307,8 +307,8 @@ class TestMergeUnavailable(unittest.TestCase):
         self.assertEqual(entry["reason"], "Subtitles are disabled for this video")
 
     def test_destination_entries_are_kept(self):
-        from manifest import load_manifest, unavailable_entry
-        from merge import merge_outputs
+        from doublefinger.manifest import load_manifest, unavailable_entry
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "a", {})
             dest = _crawl_dir(base, "merged", {})
@@ -317,8 +317,8 @@ class TestMergeUnavailable(unittest.TestCase):
             self.assertIsNotNone(unavailable_entry(load_manifest(dest), self.OTHER))
 
     def test_entry_dropped_when_another_source_saved_the_page(self):
-        from manifest import load_manifest, unavailable_entry
-        from merge import merge_outputs
+        from doublefinger.manifest import load_manifest, unavailable_entry
+        from doublefinger.merge import merge_outputs
         with tempfile.TemporaryDirectory() as base:
             a = _crawl_dir(base, "a", {})
             self._mark(a, self.URL, "Subtitles are disabled for this video")

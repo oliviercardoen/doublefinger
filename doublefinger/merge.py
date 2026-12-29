@@ -24,7 +24,7 @@ resumable by a later crawl.
 import shutil
 from pathlib import Path
 
-from manifest import file_hash, load_manifest, new_manifest, save_manifest
+from .manifest import file_hash, load_manifest, new_manifest, save_manifest
 
 
 def resolve_output_dir(name: str, base_dir: Path) -> Path:

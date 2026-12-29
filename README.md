@@ -8,33 +8,41 @@ A CLI wrapper around [Crawl4AI](https://github.com/unclecode/crawl4ai) that craw
 
 **Stack:** Python 3.10+, Crawl4AI, argparse (stdlib), tomllib/tomli, asyncio.
 
-**Entry point:** `python doublefinger.py <command> [options]`
+**Entry point:** the `doublefinger` command (`doublefinger <command> [options]`), a console script installed by `install.sh`; `python -m doublefinger` is the same.
 
 ---
 
 ## Architecture & Code Structure
 
 ```
-doublefinger/
-├── doublefinger.py   # CLI entry point — argparse wiring, dispatches to modules
-├── crawler.py        # Crawl4AI crawling logic, URL pattern derivation, resumable BFS
-├── outputs.py        # URL normalization, output directory naming, page filenames, list command
-├── manifest.py       # Per-directory .doublefinger.json manifest (dedup + resume)
-├── merge.py          # Merging crawl directories, de-duplication by URL and content
-├── youtube.py        # YouTube transcripts (crawl --yt): videos, playlists, track choice, Markdown
-├── config.py         # Config file load/write (~/.config/doublefinger/config.toml)
-├── install.sh        # System-wide installation (writes /usr/local/bin/doublefinger)
-├── setup.sh          # Development environment setup (venv + deps + playwright)
-├── requirements.txt  # crawl4ai, youtube-transcript-api, yt-dlp, tomli (Python < 3.11)
+doublefinger/                 # repository
+├── pyproject.toml            # package metadata, dependencies, `doublefinger` console script
+├── install.sh                # the only installer: venv, package, ~/.local/bin link
+├── run_tests.sh              # test runner, with the venv's interpreter
+├── doublefinger/             # the package
+│   ├── __init__.py           # __version__ (single source, read by pyproject.toml)
+│   ├── __main__.py           # python -m doublefinger
+│   ├── cli.py                # main(): argparse wiring, dispatches to modules
+│   ├── crawler.py            # Crawl4AI crawling logic, URL pattern derivation, resumable BFS
+│   ├── outputs.py            # URL normalization, output directory naming, page filenames, list command
+│   ├── manifest.py           # Per-directory .doublefinger.json manifest (dedup + resume)
+│   ├── merge.py              # Merging crawl directories, de-duplication by URL and content
+│   ├── youtube.py            # YouTube transcripts (crawl --yt): videos, playlists, track choice, Markdown
+│   └── config.py             # Config file load/write (~/.config/doublefinger/config.toml)
 └── tests/
     ├── __init__.py
-    ├── test_config.py    # Config loading, defaults, tilde expansion, overrides
+    ├── test_config.py    # Config loading, defaults, tilde expansion, overrides, entry point, version
     ├── test_outputs.py   # URL normalization, directory naming, page filenames, list metadata
     ├── test_manifest.py  # Manifest round-trip, corruption handling, recorded-page checks
     ├── test_merge.py     # Merge de-duplication, filename conflicts, dry run, CLI parsing
     ├── test_crawler.py   # URL pattern derivation, failed page handling, max_pages, resume
     └── test_youtube.py   # Video/playlist URLs, track choice, Markdown, playlists, no duplicates, --yt CLI
 ```
+
+The project follows the contract for our Python command-line applications
+([`apps/SPECS.md`](https://github.com/oliviercardoen/linux/blob/master/apps/SPECS.md)
+in the `linux` scripts repository); the gaps left are listed under
+[TODO](#todo).
 
 ---
 
@@ -69,7 +77,7 @@ default_format = "markdown"
 ### `crawl`
 
 ```
-python doublefinger.py crawl <url> [options]
+doublefinger crawl <url> [options]
 ```
 
 | Argument | Description |
@@ -188,7 +196,7 @@ returned the same empty shell: use `--browser --wait N`.
 ### YouTube transcripts (`crawl --yt`)
 
 ```
-python doublefinger.py crawl <video-or-playlist-url> --yt [--max-pages N] [--output-dir PATH] [--force]
+doublefinger crawl <video-or-playlist-url> --yt [--max-pages N] [--output-dir PATH] [--force]
 ```
 
 Saves YouTube transcripts as Markdown, one file per video, without an API
@@ -305,7 +313,7 @@ block or a network error is passing, and never recorded.
 ### `list`
 
 ```
-python doublefinger.py list
+doublefinger list
 ```
 
 Lists all crawl output directories under `base_dir`. Displays directory name, file count, total size, and last modified date.
@@ -313,7 +321,7 @@ Lists all crawl output directories under `base_dir`. Displays directory name, fi
 ### `merge`
 
 ```
-python doublefinger.py merge <dir> [<dir> ...] --into <dest> [--dry-run]
+doublefinger merge <dir> [<dir> ...] --into <dest> [--dry-run]
 ```
 
 | Argument | Description |
@@ -373,12 +381,32 @@ doublefinger merge com.site com.site.docs --into com.site.all --dry-run
 ```bash
 git clone https://github.com/oliviercardoen/doublefinger
 cd doublefinger
-./install.sh
+./install.sh                  # or ./install.sh --no-system-deps: no apt, no sudo
 ```
 
-`install.sh` creates the virtualenv, installs all dependencies, and writes a
-launcher to `/usr/local/bin/doublefinger`. No manual venv activation is ever
-needed again.
+`install.sh` is the only installer, and it is idempotent:
+
+1. installs `python3-venv` with apt (skipped by `--no-system-deps`);
+2. creates `.venv`, or **rebuilds** it when it was built by another Python
+   than the current `python3` (after a 3.13 → 3.14 upgrade, the old venv's
+   packages are no longer importable);
+3. installs the project into it as a package — `pip install .`, so the whole
+   dependency graph from `pyproject.toml` is resolved in one pass;
+4. installs Playwright's Chromium (in `~/.cache/ms-playwright`) and, unless
+   `--no-system-deps`, its system libraries;
+5. links `~/.local/bin/doublefinger` to the venv's console script, and warns
+   if `~/.local/bin` is not on `PATH`.
+
+No venv activation is ever needed. Your settings
+(`~/.config/doublefinger/config.toml`) and crawl outputs are never touched.
+
+**Updating:** `git pull && ./install.sh`. The command runs the installed copy
+of the package, not the checkout: re-run `install.sh` after changing the code.
+
+**Upgrading from 0.3.0 or older:** those versions wrote a launcher to
+`/usr/local/bin/doublefinger` that runs `doublefinger.py`, which no longer
+exists. `install.sh` removes it (with sudo), or tells you to under
+`--no-system-deps`: `sudo rm /usr/local/bin/doublefinger`.
 
 **2. Crawl a site:**
 
@@ -429,14 +457,19 @@ doublefinger merge com.crawl4ai.docs com.crawl4ai.docs.core --into com.crawl4ai.
 
 ## Development
 
-For contributors who want to work on the code, `setup.sh` creates a local
-virtualenv without touching any system paths:
+Work in the checkout, then:
 
 ```bash
-./setup.sh
-source .venv/bin/activate
-python doublefinger.py --help
+./run_tests.sh                # tests run against the sources being edited
+./install.sh --no-system-deps # refresh the installed command with your changes
 ```
+
+`run_tests.sh` uses `.venv/bin/python` explicitly and runs from the checkout,
+so the tests exercise the code you edit, not the installed copy. It stops with
+a clear message when `.venv` is missing.
+
+To run the command from the checkout without reinstalling:
+`.venv/bin/python -m doublefinger --help` from the repository root.
 
 ---
 
@@ -445,14 +478,14 @@ python doublefinger.py --help
 **Run tests:**
 
 ```bash
-python3 -m unittest discover -s tests -t . -v
+./run_tests.sh        # or ./run_tests.sh -v
 ```
 
 **Test files:**
 
 | File | Covers |
 |------|--------|
-| `tests/test_config.py` | Config creation with defaults, reading existing config, tilde expansion in `base_dir`, malformed TOML error handling, CLI flag overrides, entry point importability, `--version` |
+| `tests/test_config.py` | Config creation with defaults, reading existing config, tilde expansion in `base_dir`, malformed TOML error handling, CLI flag overrides, console script declared in `pyproject.toml` points at a callable, `python -m doublefinger` runs the same `main`, `--version` |
 | `tests/test_outputs.py` | URL normalization (slash, case, port, fragment, tracking params, query sorting), output directory name derivation (5 URL cases), per-page filename derivation including query and long-name truncation, directory creation, `list` metadata |
 | `tests/test_manifest.py` | Manifest save/load round-trip, content hashing, corrupt and malformed manifest handling, recorded-page checks against files on disk, exclusion from `list` counts, `unavailable` records (round-trip, old manifests without the section, malformed section, cleared when the page is saved) |
 | `tests/test_merge.py` | `unavailable` records kept from sources and destination, dropped when a merged page covers them; directory resolution by name or path, de-duplication by URL and by content hash, recency arbitration, filename conflict renaming, manifest-less directories, destination preservation, dry run, source immutability, error cases, CLI parsing |
@@ -463,7 +496,48 @@ All tests use `tempfile` for filesystem operations and `unittest.mock` only for 
 
 ---
 
+## TODO
+
+Known gaps with the application contract (`apps/SPECS.md`), on purpose for now:
+
+- **No lockfile (5.2).** Dependencies are unpinned (`crawl4ai`,
+  `youtube-transcript-api`, `yt-dlp`), so two installs months apart resolve
+  different versions. yt-dlp and youtube-transcript-api follow YouTube's
+  changes closely; pinning them would break YouTube support sooner than an
+  upgrade would.
+- **Not installed with pipx yet (5.3).** Still in active development: a venv
+  in the checkout keeps `run_tests.sh` and `install.sh` simple. Nothing
+  blocks the move: the package ships no resource read from the checkout.
+- **Config location not overridable (4.3).** `~/.config/doublefinger/config.toml`
+  is fixed: there is no `--config` flag nor environment variable yet.
+  `--output-dir` covers the common need.
+- **`playwright install-deps` is Ubuntu/Debian only.** On Kali it may fail;
+  `install.sh` then warns and goes on, since the libraries are usually
+  already present on a desktop.
+
+---
+
 ## Changelog
+
+### v0.4.0 — 2026-12-29 — Packaging
+- doublefinger is now a Python package with a `pyproject.toml`, following
+  the contract for our command-line applications (`apps/SPECS.md`): the
+  modules moved into `doublefinger/`, `doublefinger.py` became
+  `doublefinger/cli.py`, and `doublefinger` is a console script
+  (`python -m doublefinger` works too)
+- `pyproject.toml` is the only list of dependencies: `requirements.txt` is
+  gone, and `install.sh` runs `pip install .`, one resolution for the whole
+  graph
+- `install.sh` rewritten: idempotent, `--no-system-deps`, rebuilds a venv
+  made by another Python, links `~/.local/bin/doublefinger` instead of
+  writing `/usr/local/bin/doublefinger` (the old launcher is removed),
+  warns when `~/.local/bin` is not on `PATH`
+- `setup.sh` removed: `install.sh` is the single entry point; tests run with
+  `run_tests.sh`, on the venv's interpreter
+- Version read from `doublefinger/__init__.py` by `pyproject.toml`
+- Known gaps listed in a TODO section
+- Breaking: `python doublefinger.py …` no longer exists; use `doublefinger …`
+  or `python -m doublefinger …`
 
 ### v0.3.0 — 2026-12-29 — Shorter crawls
 - Added `--lang CODE`: skips URLs that name another language, in the path

@@ -8,10 +8,13 @@ Exposes three sub-commands via argparse (stdlib only):
 
 Usage::
 
-    python doublefinger.py crawl <url> [options]
-    python doublefinger.py crawl <youtube-video-or-playlist-url> --yt
-    python doublefinger.py list
-    python doublefinger.py merge <dir> [<dir> ...] --into <dest>
+    doublefinger crawl <url> [options]
+    doublefinger crawl <youtube-video-or-playlist-url> --yt
+    doublefinger list
+    doublefinger merge <dir> [<dir> ...] --into <dest>
+
+``doublefinger`` is the console script declared in ``pyproject.toml``;
+``python -m doublefinger`` runs the same :func:`main`.
 """
 
 import argparse
@@ -20,13 +23,13 @@ import re
 import sys
 from pathlib import Path
 
-from config import ConfigError, load_config, apply_overrides
-from crawler import derive_match_pattern, crawl_site
-from merge import merge_outputs, resolve_output_dir
-from outputs import derive_output_name, ensure_output_dir, list_outputs
-from youtube import OUTPUT_DIR_NAME as YOUTUBE_DIR_NAME, save_youtube
+from .config import ConfigError, load_config, apply_overrides
+from .crawler import derive_match_pattern, crawl_site
+from .merge import merge_outputs, resolve_output_dir
+from .outputs import derive_output_name, ensure_output_dir, list_outputs
+from .youtube import OUTPUT_DIR_NAME as YOUTUBE_DIR_NAME, save_youtube
 
-__version__ = "0.3.0"
+from . import __version__
 
 
 def cmd_crawl(args: argparse.Namespace, cfg: dict) -> None:
