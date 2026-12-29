@@ -100,5 +100,47 @@ class TestIsRecorded(unittest.TestCase):
         self.assertEqual(recorded_links(manifest, "https://example.com/"), [])
 
 
+
+class TestUnavailable(unittest.TestCase):
+    URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+    def test_record_and_read_back(self):
+        from manifest import load_manifest, new_manifest, record_unavailable, save_manifest, unavailable_entry
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = new_manifest()
+            record_unavailable(manifest, self.URL, "Subtitles are disabled for this video")
+            save_manifest(Path(tmp), manifest)
+            entry = unavailable_entry(load_manifest(Path(tmp)), self.URL)
+        self.assertEqual(entry["reason"], "Subtitles are disabled for this video")
+        self.assertIn("checked_at", entry)
+
+    def test_unknown_url_has_no_entry(self):
+        from manifest import new_manifest, unavailable_entry
+        self.assertIsNone(unavailable_entry(new_manifest(), self.URL))
+
+    def test_manifest_written_before_the_section_existed(self):
+        import json
+        from manifest import load_manifest, manifest_path
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest_path(Path(tmp)).write_text(json.dumps({"version": 1, "pages": {}}))
+            self.assertEqual(load_manifest(Path(tmp))["unavailable"], {})
+
+    def test_malformed_section_is_reset_pages_kept(self):
+        import json
+        from manifest import load_manifest, manifest_path
+        pages = {self.URL: {"file": "x.md", "sha256": "0", "crawled_at": "", "links": []}}
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest_path(Path(tmp)).write_text(json.dumps({"pages": pages, "unavailable": ["bad"]}))
+            manifest = load_manifest(Path(tmp))
+        self.assertEqual(manifest["unavailable"], {})
+        self.assertEqual(manifest["pages"], pages)
+
+    def test_saving_the_page_clears_the_record(self):
+        from manifest import new_manifest, record_page, record_unavailable, unavailable_entry
+        manifest = new_manifest()
+        record_unavailable(manifest, self.URL, "Subtitles are disabled for this video")
+        record_page(manifest, self.URL, "dQw4w9WgXcQ.md", "# Talk", [])
+        self.assertIsNone(unavailable_entry(manifest, self.URL))
+
 if __name__ == "__main__":
     unittest.main()

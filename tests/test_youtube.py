@@ -321,7 +321,13 @@ class TestExtractPlaylistId(unittest.TestCase):
         self.assertIsNone(self._extract("https://www.youtube.com/playlist"))
 
 
-def _api_for(*ids, missing=(), blocked=()):
+class Gone(Exception):
+    """Stands in for a permanent failure, such as TranscriptsDisabled."""
+
+    cause = "Subtitles are disabled for this video"
+
+
+def _api_for(*ids, missing=(), blocked=(), gone=()):
     """Stub API: one English track per video, except the given failures."""
     import youtube
 
@@ -339,6 +345,8 @@ def _api_for(*ids, missing=(), blocked=()):
             self.calls.append(video_id)
             if video_id in blocked:
                 raise Blocked()
+            if video_id in gone:
+                raise Gone()
             if video_id in missing:
                 raise Missing()
             return [_track("en", "English (auto-generated)", True, [_snippet(f"text of {video_id}", 0)])]
@@ -358,6 +366,7 @@ class TestSavePlaylist(unittest.TestCase):
         for patcher in (
             mock.patch("youtube.fetch_video_info", return_value={"title": "A Talk"}),
             mock.patch("youtube._BLOCKING_ERRORS", (Blocked,)),
+            mock.patch("youtube._PERMANENT_ERRORS", (Gone,)),
             mock.patch("builtins.print"),
         ):
             patcher.start()
@@ -443,6 +452,58 @@ class TestSavePlaylist(unittest.TestCase):
             save_playlist(PLAYLIST_URL, self.dir, api=_api_for(),
                           lister=lambda pid: ("L", [VIDEO_ID, OTHER_ID]), pause=1.5)
         sleep.assert_called_once_with(1.5)
+
+    def _unavailable(self, video_id):
+        from manifest import load_manifest, unavailable_entry
+        return unavailable_entry(load_manifest(self.dir), f"https://www.youtube.com/watch?v={video_id}")
+
+    def test_permanent_failure_recorded_in_manifest(self):
+        self._save([VIDEO_ID], _api_for(gone={VIDEO_ID}))
+        self.assertEqual(self._unavailable(VIDEO_ID)["reason"], "Subtitles are disabled for this video")
+
+    def test_recorded_video_not_asked_again(self):
+        self._save([VIDEO_ID, OTHER_ID], _api_for(gone={VIDEO_ID}))
+        api = _api_for()
+        report = self._save([VIDEO_ID, OTHER_ID, THIRD_ID], api)
+        self.assertEqual(api.calls, [THIRD_ID])
+        self.assertEqual(report["known_unavailable"], [VIDEO_ID])
+        self.assertEqual(report["failed"], [])
+
+    def test_known_unavailable_does_not_count_against_max_videos(self):
+        self._save([VIDEO_ID], _api_for(gone={VIDEO_ID}))
+        api = _api_for()
+        self._save([VIDEO_ID, OTHER_ID], api, max_videos=1)
+        self.assertEqual(api.calls, [OTHER_ID])
+
+    def test_force_retries_and_clears_the_record_on_success(self):
+        self._save([VIDEO_ID], _api_for(gone={VIDEO_ID}))
+        api = _api_for()
+        report = self._save([VIDEO_ID], api, resume=False)
+        self.assertEqual(api.calls, [VIDEO_ID])
+        self.assertEqual(report["saved"], [VIDEO_ID])
+        self.assertIsNone(self._unavailable(VIDEO_ID))
+
+    def test_passing_failures_are_not_recorded(self):
+        self._save([VIDEO_ID], _api_for(missing={VIDEO_ID}))
+        self.assertIsNone(self._unavailable(VIDEO_ID))
+        self._save([OTHER_ID], _api_for(blocked={OTHER_ID}))
+        self.assertIsNone(self._unavailable(OTHER_ID))
+
+    def test_single_video_run_tries_a_recorded_video_and_records_it(self):
+        from youtube import save_transcript
+        self._save([VIDEO_ID], _api_for(gone={VIDEO_ID}))
+        api = _api_for()
+        save_transcript(f"https://youtu.be/{VIDEO_ID}", self.dir, api=api)
+        self.assertEqual(api.calls, [VIDEO_ID])
+        self.assertIsNone(self._unavailable(VIDEO_ID))
+
+    def test_single_video_failure_is_recorded_for_playlists(self):
+        from youtube import save_transcript
+        with self.assertRaises(SystemExit):
+            save_transcript(f"https://youtu.be/{VIDEO_ID}", self.dir, api=_api_for(gone={VIDEO_ID}))
+        api = _api_for()
+        self._save([VIDEO_ID], api)
+        self.assertEqual(api.calls, [])
 
     def test_video_url_is_rejected(self):
         from youtube import save_playlist

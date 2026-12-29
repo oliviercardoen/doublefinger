@@ -120,7 +120,9 @@ overwriting `blog.md`.
 
 Each output directory carries a `.doublefinger.json` manifest recording, per
 page, the file written, a SHA-256 of its content, the crawl date, and the
-links followed from it. It is rewritten after every page, so an interrupted
+links followed from it. A separate `unavailable` section lists URLs that
+were tried and gave nothing to save (YouTube videos without a transcript,
+see below); they are not pages, and `merge` carries them over. It is rewritten after every page, so an interrupted
 crawl stays resumable.
 
 Resuming is the **default**: a page already in the manifest is not fetched
@@ -237,6 +239,32 @@ playlist the run goes on with the next video, and the command exits with
 status 1 at the end so a script can tell the playlist is incomplete. If
 YouTube starts refusing requests from your IP, the run stops: run the same
 command later, the videos already saved are skipped.
+
+**Videos without a transcript are remembered.** When the failure belongs
+to the video — captions disabled, no transcript, video deleted, private or
+age-restricted — it is recorded in the manifest's `unavailable` section,
+with the reason and the date:
+
+```json
+"unavailable": {
+  "https://www.youtube.com/watch?v=685V77JiHCg": {
+    "checked_at": "2026-12-29T11:21:38",
+    "reason": "Subtitles are disabled for this video"
+  }
+}
+```
+
+Later playlist runs skip those videos without asking YouTube again (they
+do not count against `--max-pages`, and do not make the run exit 1):
+
+```
+Playlist "My list": 1 saved, 20 already in ~/Downloads/com.youtube, 0 without transcript.
+3 video(s) skipped: recorded earlier as having no transcript (use --force to try them again).
+```
+
+`--force` tries them again — captions are sometimes added later. A
+single-video `--yt` run always tries, and updates the record either way. A
+block or a network error is passing, and never recorded.
 
 ### `list`
 
@@ -390,9 +418,9 @@ python3 -m unittest discover -s tests -t . -v
 |------|--------|
 | `tests/test_config.py` | Config creation with defaults, reading existing config, tilde expansion in `base_dir`, malformed TOML error handling, CLI flag overrides, entry point importability |
 | `tests/test_outputs.py` | URL normalization (slash, case, port, fragment, tracking params, query sorting), output directory name derivation (5 URL cases), per-page filename derivation including query and long-name truncation, directory creation, `list` metadata |
-| `tests/test_manifest.py` | Manifest save/load round-trip, content hashing, corrupt and malformed manifest handling, recorded-page checks against files on disk, exclusion from `list` counts |
-| `tests/test_merge.py` | Directory resolution by name or path, de-duplication by URL and by content hash, recency arbitration, filename conflict renaming, manifest-less directories, destination preservation, dry run, source immutability, error cases, CLI parsing |
-| `tests/test_youtube.py` | Video ID extraction from every URL form (case kept, non-video URLs rejected), playlist URL detection (a video opened from a playlist stays a video), transcript choice by spoken language, Markdown header and timestamped paragraphs, oEmbed failure fallback, manifest recording, skip on second run, `--force`, missing-transcript error; playlists: one note per video, videos already saved by another playlist or by hand not fetched, in-playlist duplicates, failures that continue vs. blocking that stops, `--max-pages`, pause between fetches, yt-dlp listing and errors; `--yt` CLI wiring (`com.youtube`, `--output-dir`, `--max-pages`, exit status, ignored flags) |
+| `tests/test_manifest.py` | Manifest save/load round-trip, content hashing, corrupt and malformed manifest handling, recorded-page checks against files on disk, exclusion from `list` counts, `unavailable` records (round-trip, old manifests without the section, malformed section, cleared when the page is saved) |
+| `tests/test_merge.py` | `unavailable` records kept from sources and destination, dropped when a merged page covers them; directory resolution by name or path, de-duplication by URL and by content hash, recency arbitration, filename conflict renaming, manifest-less directories, destination preservation, dry run, source immutability, error cases, CLI parsing |
+| `tests/test_youtube.py` | Video ID extraction from every URL form (case kept, non-video URLs rejected), playlist URL detection (a video opened from a playlist stays a video), transcript choice by spoken language, Markdown header and timestamped paragraphs, oEmbed failure fallback, manifest recording, skip on second run, `--force`, missing-transcript error; playlists: one note per video, videos already saved by another playlist or by hand not fetched, in-playlist duplicates, failures that continue vs. blocking that stops, videos without transcript recorded and not asked again (`--force` retries, success clears the record, passing failures not recorded, single runs always try), `--max-pages`, pause between fetches, yt-dlp listing and errors; `--yt` CLI wiring (`com.youtube`, `--output-dir`, `--max-pages`, exit status, ignored flags) |
 | `tests/test_crawler.py` | URL match pattern auto-derivation (3 cases), failed page warning without crash, `max_pages` stops after N pages, `--wait` default/value/negative validation, `delay_before_return_html` passed to Crawl4AI, URL-variant deduplication, relative link resolution, resume/`--force` behaviour, frontier restoration |
 
 All tests use `tempfile` for filesystem operations and `unittest.mock` only for Crawl4AI HTTP calls and YouTube requests: none touches the network.
@@ -400,6 +428,17 @@ All tests use `tempfile` for filesystem operations and `unittest.mock` only for 
 ---
 
 ## Changelog
+
+### v0.1.8 — 2026-12-29
+- Videos without a transcript are recorded in the manifest's new
+  `unavailable` section, with the reason and the date, when the failure
+  belongs to the video (captions disabled, deleted, private,
+  age-restricted). Playlist runs skip them without asking YouTube again;
+  `--force` retries them. Blocks and network errors are never recorded
+- A single-video `--yt` run always tries, and updates the record
+- `merge` carries `unavailable` records over, unless a merged page covers
+  the URL
+- TDD: 15 new tests written and passing (152 total)
 
 ### v0.1.7 — 2026-12-29
 - `crawl --yt` now takes a playlist URL (`…/playlist?list=…`): one note per

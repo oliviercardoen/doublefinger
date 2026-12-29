@@ -29,6 +29,13 @@ No duplicates: a video is known by its ID and its note by that ID, so a
 video whose ``<id>.md`` is already in the directory is skipped — whether it
 came from a single run, another playlist, or was put there by hand — unless
 ``--force`` is given.
+
+Videos without a transcript are remembered too: a failure that will not
+fix itself (captions disabled, no transcript, video deleted, private or
+age-restricted) is recorded in the manifest's ``unavailable`` section, and
+playlist runs skip those videos instead of asking YouTube again. ``--force``
+retries them; a single-video run always tries, and updates the record.
+Passing failures (a block, a network error) are never recorded.
 """
 
 import json
@@ -63,12 +70,41 @@ except ImportError:
     _BLOCKING_ERRORS = ()
 
 try:
+    # Failures that belong to the video and will not change by asking
+    # again: worth remembering so a playlist run does not repeat them.
+    from youtube_transcript_api import (
+        AgeRestricted,
+        InvalidVideoId,
+        NoTranscriptFound,
+        TranscriptsDisabled,
+        VideoUnavailable,
+        VideoUnplayable,
+    )
+
+    _PERMANENT_ERRORS = (
+        AgeRestricted,
+        InvalidVideoId,
+        NoTranscriptFound,
+        TranscriptsDisabled,
+        VideoUnavailable,
+        VideoUnplayable,
+    )
+except ImportError:
+    _PERMANENT_ERRORS = ()
+
+try:
     import yt_dlp
 except ImportError:
     # Only playlists need it, to list their videos.
     yt_dlp = None
 
-from manifest import load_manifest, record_page, save_manifest
+from manifest import (
+    load_manifest,
+    record_page,
+    record_unavailable,
+    save_manifest,
+    unavailable_entry,
+)
 from outputs import normalize_url
 
 # Directory, under the configured base_dir, that receives every transcript.
@@ -317,11 +353,15 @@ class TranscriptError(Exception):
             IP ban) rather than lacking a transcript for this video. Every
             following request would fail the same way, so a playlist run
             stops there.
+        permanent: True when the failure belongs to the video (captions
+            disabled, video deleted…) and asking again would not help. Only
+            those are recorded in the manifest.
     """
 
-    def __init__(self, message: str, blocked: bool = False):
+    def __init__(self, message: str, blocked: bool = False, permanent: bool = False):
         super().__init__(message)
         self.blocked = blocked
+        self.permanent = permanent
 
 
 def _new_api():
@@ -336,11 +376,18 @@ def _note_path(output_dir: Path, video_id: str) -> Path:
     return output_dir / f"{video_id}.md"
 
 
+def _remember_unavailable(manifest: dict, output_dir: Path, video_id: str, reason: str) -> None:
+    """Record a video without transcript in the manifest, and save it."""
+    record_unavailable(manifest, watch_url(video_id), reason)
+    save_manifest(output_dir, manifest)
+
+
 def _fetch_and_write(video_id: str, output_dir: Path, manifest: dict, api) -> Path:
     """Fetch one video's transcript, write its note, record it in ``manifest``.
 
     The manifest is saved after the note is written, so an interrupted
-    playlist run stays resumable video by video.
+    playlist run stays resumable video by video. A permanent failure is
+    recorded in the manifest's ``unavailable`` section before it is raised.
 
     Returns:
         The path of the note written.
@@ -354,10 +401,15 @@ def _fetch_and_write(video_id: str, output_dir: Path, manifest: dict, api) -> Pa
         fetched = transcript.fetch()
     except _BLOCKING_ERRORS as exc:
         raise TranscriptError(f"YouTube is blocking requests from this IP ({type(exc).__name__})", blocked=True) from exc
+    except _PERMANENT_ERRORS as exc:
+        reason = getattr(exc, "cause", "") or type(exc).__name__
+        _remember_unavailable(manifest, output_dir, video_id, reason)
+        raise TranscriptError(reason, permanent=True) from exc
     except CouldNotRetrieveTranscript as exc:
         raise TranscriptError(getattr(exc, "cause", "") or type(exc).__name__) from exc
     except LookupError as exc:
-        raise TranscriptError(str(exc)) from exc
+        _remember_unavailable(manifest, output_dir, video_id, str(exc))
+        raise TranscriptError(str(exc), permanent=True) from exc
 
     info = fetch_video_info(video_id)
     content = build_markdown(video_id, fetched, info, transcript.language, date.today())
@@ -489,9 +541,11 @@ def save_playlist(
     playlist is handled once.
 
     A video without a transcript (captions disabled, private, deleted) is
-    reported and the run goes on. If YouTube starts refusing requests from
-    this IP, the run stops: the videos saved so far stay saved, and a later
-    run picks up where this one ended.
+    reported and the run goes on. When that failure belongs to the video,
+    it is recorded in the manifest, and later runs skip the video without
+    asking YouTube again (``--force`` retries it). If YouTube starts
+    refusing requests from this IP, the run stops: the videos saved so far
+    stay saved, and a later run picks up where this one ended.
 
     Args:
         url: A playlist URL (``…/playlist?list=…``).
@@ -507,9 +561,11 @@ def save_playlist(
             YouTube over long playlists.
 
     Returns:
-        A report dict: ``title``, ``saved``, ``skipped``, ``failed`` (a list
-        of ``(video_id, reason)``), and ``stopped`` (True when the run ended
-        early because YouTube blocked it).
+        A report dict: ``title``, ``saved``, ``skipped`` (note already
+        there), ``known_unavailable`` (recorded earlier as having no
+        transcript, not asked again), ``failed`` (a list of
+        ``(video_id, reason)`` for this run), and ``stopped`` (True when the
+        run ended early because YouTube blocked it).
 
     Raises:
         SystemExit: If ``url`` is not a playlist URL or the playlist cannot
@@ -527,13 +583,23 @@ def save_playlist(
     total = len(video_ids)
     print(f"Playlist \"{title}\": {total} video(s) → {output_dir}")
 
-    report = {"title": title, "saved": [], "skipped": [], "failed": [], "stopped": False}
+    report = {
+        "title": title,
+        "saved": [],
+        "skipped": [],
+        "known_unavailable": [],
+        "failed": [],
+        "stopped": False,
+    }
     manifest = load_manifest(output_dir)
     fetched = 0
 
     for index, video_id in enumerate(video_ids, start=1):
         if resume and _note_path(output_dir, video_id).exists():
             report["skipped"].append(video_id)
+            continue
+        if resume and unavailable_entry(manifest, watch_url(video_id)):
+            report["known_unavailable"].append(video_id)
             continue
         if max_videos and fetched >= max_videos:
             break
@@ -560,6 +626,11 @@ def save_playlist(
         f"{len(report['skipped'])} already in {output_dir}, "
         f"{len(report['failed'])} without transcript."
     )
+    if report["known_unavailable"]:
+        print(
+            f"{len(report['known_unavailable'])} video(s) skipped: recorded earlier "
+            f"as having no transcript (use --force to try them again)."
+        )
     return report
 
 

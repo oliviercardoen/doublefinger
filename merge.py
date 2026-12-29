@@ -198,6 +198,11 @@ def merge_outputs(sources: list, dest: Path, dry_run: bool = False) -> dict:
 
     dest.mkdir(parents=True, exist_ok=True)
     merged = new_manifest()
+    # URLs known to have nothing to save are kept, from the destination and
+    # every source (first one wins), unless a merged page now covers them.
+    for directory in [dest, *sources]:
+        for url, entry in load_manifest(directory).get("unavailable", {}).items():
+            merged["unavailable"].setdefault(url, entry)
     for key, record in chosen.items():
         if not record["in_place"]:
             shutil.copy2(record["path"], dest / record["dest_name"])
@@ -208,6 +213,8 @@ def merge_outputs(sources: list, dest: Path, dry_run: bool = False) -> dict:
                 "crawled_at": record["crawled_at"],
                 "links": record["links"],
             }
+    for url in merged["pages"]:
+        merged["unavailable"].pop(url, None)
     save_manifest(dest, merged)
 
     return report

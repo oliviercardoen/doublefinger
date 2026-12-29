@@ -13,6 +13,12 @@ URLs cost a request.
 The content hashes are also what a future ``merge`` command needs to spot
 identical pages across two output directories.
 
+A separate ``unavailable`` section records URLs that were tried and gave
+nothing to save — YouTube videos without a transcript — with the reason and
+the date. They are not pages: no file exists for them, so ``list``, ``merge``
+and crawl resumption never mistake them for saved content. It only lets a
+later run skip them instead of asking again.
+
 A missing manifest is normal (first crawl); a corrupt one is reported as a
 warning and treated as empty, never as a fatal error.
 """
@@ -35,7 +41,7 @@ def manifest_path(output_dir: Path) -> Path:
 
 def new_manifest() -> dict:
     """Return an empty manifest structure."""
-    return {"version": MANIFEST_VERSION, "pages": {}}
+    return {"version": MANIFEST_VERSION, "pages": {}, "unavailable": {}}
 
 
 def load_manifest(output_dir: Path) -> dict:
@@ -70,6 +76,10 @@ def load_manifest(output_dir: Path) -> dict:
         return new_manifest()
 
     data.setdefault("version", MANIFEST_VERSION)
+    # Absent from manifests written before it existed; a damaged section
+    # costs one more request per URL, never the pages.
+    if not isinstance(data.get("unavailable"), dict):
+        data["unavailable"] = {}
     return data
 
 
@@ -129,6 +139,8 @@ def record_page(
         "crawled_at": datetime.now().isoformat(timespec="seconds"),
         "links": list(links),
     }
+    # Content was saved after all: whatever failed before no longer applies.
+    manifest.setdefault("unavailable", {}).pop(url, None)
 
 
 def is_recorded(manifest: dict, url: str, output_dir: Path) -> bool:
@@ -163,3 +175,23 @@ def recorded_links(manifest: dict, url: str) -> list:
         return []
     links = entry.get("links")
     return links if isinstance(links, list) else []
+
+
+def record_unavailable(manifest: dict, url: str, reason: str) -> None:
+    """Record that ``url`` was tried and had nothing to save.
+
+    Args:
+        manifest: The manifest dict to mutate.
+        url: Normalized URL that was tried.
+        reason: Why nothing was saved, as reported to the user.
+    """
+    manifest.setdefault("unavailable", {})[url] = {
+        "reason": reason,
+        "checked_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+def unavailable_entry(manifest: dict, url: str):
+    """Return the ``unavailable`` record for ``url`` (reason, date), or ``None``."""
+    entry = manifest.get("unavailable", {}).get(url)
+    return entry if isinstance(entry, dict) else None

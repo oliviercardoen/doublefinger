@@ -268,5 +268,50 @@ class TestMergeCli(unittest.TestCase):
         self.assertTrue(args.dry_run)
 
 
+
+class TestMergeUnavailable(unittest.TestCase):
+    URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    OTHER = "https://www.youtube.com/watch?v=AbCdEfGhIjK"
+
+    def _mark(self, directory, url, reason):
+        from manifest import load_manifest, record_unavailable, save_manifest
+        manifest = load_manifest(directory)
+        record_unavailable(manifest, url, reason)
+        save_manifest(directory, manifest)
+
+    def test_unavailable_entries_survive_a_merge(self):
+        from manifest import load_manifest, unavailable_entry
+        from merge import merge_outputs
+        with tempfile.TemporaryDirectory() as base:
+            a = _crawl_dir(base, "a", {})
+            self._mark(a, self.URL, "Subtitles are disabled for this video")
+            dest = Path(base) / "merged"
+            merge_outputs([a], dest)
+            entry = unavailable_entry(load_manifest(dest), self.URL)
+        self.assertEqual(entry["reason"], "Subtitles are disabled for this video")
+
+    def test_destination_entries_are_kept(self):
+        from manifest import load_manifest, unavailable_entry
+        from merge import merge_outputs
+        with tempfile.TemporaryDirectory() as base:
+            a = _crawl_dir(base, "a", {})
+            dest = _crawl_dir(base, "merged", {})
+            self._mark(dest, self.OTHER, "The video is no longer available")
+            merge_outputs([a], dest)
+            self.assertIsNotNone(unavailable_entry(load_manifest(dest), self.OTHER))
+
+    def test_entry_dropped_when_another_source_saved_the_page(self):
+        from manifest import load_manifest, unavailable_entry
+        from merge import merge_outputs
+        with tempfile.TemporaryDirectory() as base:
+            a = _crawl_dir(base, "a", {})
+            self._mark(a, self.URL, "Subtitles are disabled for this video")
+            b = _crawl_dir(base, "b", {self.URL: ("dQw4w9WgXcQ.md", "# Talk", "2026-12-29T10:00:00")})
+            dest = Path(base) / "merged"
+            merge_outputs([a, b], dest)
+            manifest = load_manifest(dest)
+        self.assertIsNone(unavailable_entry(manifest, self.URL))
+        self.assertIn(self.URL, manifest["pages"])
+
 if __name__ == "__main__":
     unittest.main()
