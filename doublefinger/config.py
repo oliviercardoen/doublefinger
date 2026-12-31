@@ -5,6 +5,7 @@ Creates the file with default values on first run if it does not exist.
 Uses tomllib (Python 3.11+) or tomli as a backport for older versions.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -21,7 +22,8 @@ class ConfigError(Exception):
 # Written verbatim when no config file exists yet.
 DEFAULT_CONFIG = """\
 [output]
-base_dir = "~/Downloads"
+# "." is the directory doublefinger is run from.
+base_dir = "."
 
 [crawl]
 default_max_pages = 0
@@ -41,7 +43,8 @@ def load_config(config_path: Path = DEFAULT_CONFIG_PATH) -> dict:
     Returns:
         A dict with at least the keys ``output`` and ``crawl``, each
         containing their respective settings. ``output.base_dir`` is
-        always returned as an absolute path (tilde expanded).
+        always returned as an absolute path: tilde expanded, relative
+        paths (such as the default ``"."``) taken from the current directory.
 
     Raises:
         ConfigError: If the file exists but cannot be parsed as valid TOML.
@@ -59,12 +62,13 @@ def load_config(config_path: Path = DEFAULT_CONFIG_PATH) -> dict:
     # Fill in any keys that may be missing from a partial config file.
     cfg.setdefault("output", {})
     cfg.setdefault("crawl", {})
-    cfg["output"].setdefault("base_dir", "~/Downloads")
+    cfg["output"].setdefault("base_dir", ".")
     cfg["crawl"].setdefault("default_max_pages", 0)
     cfg["crawl"].setdefault("default_format", "markdown")
 
-    # Always expose base_dir as an absolute path so callers never see a tilde.
-    cfg["output"]["base_dir"] = str(Path(cfg["output"]["base_dir"]).expanduser())
+    # Always expose base_dir as an absolute path, so callers never see a tilde
+    # and messages show where the files really are.
+    cfg["output"]["base_dir"] = os.path.abspath(Path(cfg["output"]["base_dir"]).expanduser())
 
     return cfg
 

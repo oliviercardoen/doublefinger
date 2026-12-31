@@ -284,8 +284,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     crawl_p.add_argument("--max-pages", type=int, default=None, dest="max_pages",
                          help="Maximum number of pages to crawl (0 = unlimited)")
-    crawl_p.add_argument("--output-dir", dest="output_dir",
-                         help="Override the default output directory")
+    crawl_p.add_argument("-o", "--output-dir", dest="output_dir", metavar="PATH",
+                         help=(
+                             "Write the files directly into PATH (default: a directory "
+                             "named after the site, in the current directory unless "
+                             "base_dir is set in the config file)"
+                         ))
     crawl_p.add_argument("--browser", action="store_true",
                          help="Force Playwright headless browser mode")
     crawl_p.add_argument("--no-cache", action="store_true", dest="no_cache",

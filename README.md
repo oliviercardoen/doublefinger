@@ -54,7 +54,7 @@ Created automatically with defaults on first run.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `output.base_dir` | `~/Downloads` | Root directory for all crawl outputs |
+| `output.base_dir` | `"."` | Root directory for all crawl outputs. `"."` is the directory the command is run from; set a fixed path (e.g. `"~/Downloads"`) to always use the same one |
 | `crawl.default_max_pages` | `0` | Max pages per crawl (0 = unlimited) |
 | `crawl.default_format` | `"markdown"` | Output format |
 
@@ -63,7 +63,7 @@ Created automatically with defaults on first run.
 Example config:
 ```toml
 [output]
-base_dir = "~/Downloads"
+base_dir = "."
 
 [crawl]
 default_max_pages = 0
@@ -88,7 +88,7 @@ doublefinger crawl <url> [options]
 | `--exclude PATTERN` | URL glob pattern never to crawl. Can be given several times — see [Keeping a crawl short](#keeping-a-crawl-short) |
 | `--lang CODE` | Keep one language (`en`, `pt-br`): skip URLs that name another one, such as `/fr/` or `?lang=de` |
 | `--max-pages N` | Maximum pages to crawl — with `--yt` and a playlist, videos to fetch. `0` = unlimited (default: from config) |
-| `--output-dir PATH` | Override the default output directory |
+| `-o PATH`, `--output-dir PATH` | Write the files directly into `PATH`. Default: a directory named after the site (see below), in the current directory unless `base_dir` says otherwise |
 | `--browser` | Force Playwright headless browser mode (default: simple HTTP mode) |
 | `--no-cache` | Disable Crawl4AI's built-in cache |
 | `--wait N` | Seconds to wait after page load before extracting content. Use with `--browser` for JS-heavy SPAs (default: 0) |
@@ -209,7 +209,7 @@ The file is named after the **video ID** and lands in `com.youtube` under
 
 ```
 https://www.youtube.com/watch?v=dQw4w9WgXcQ
-→ ~/Downloads/com.youtube/dQw4w9WgXcQ.md
+→ ./com.youtube/dQw4w9WgXcQ.md
 ```
 
 The ID keeps its casing (YouTube IDs are case-sensitive, unlike other page
@@ -247,11 +247,11 @@ to that moment of the video:
 
 ```bash
 doublefinger crawl "https://www.youtube.com/playlist?list=PLxxxxxxxx" --yt
-# Playlist "My list": 24 video(s) → ~/Downloads/com.youtube
+# Playlist "My list": 24 video(s) → ./com.youtube
 # [1/24] https://www.youtube.com/watch?v=…
-# Saved "…" (English) → ~/Downloads/com.youtube/….md
+# Saved "…" (English) → ./com.youtube/….md
 # …
-# Playlist "My list": 21 saved, 2 already in ~/Downloads/com.youtube, 1 without transcript.
+# Playlist "My list": 21 saved, 2 already in ./com.youtube, 1 without transcript.
 ```
 
 The video list is read with [yt-dlp](https://github.com/yt-dlp/yt-dlp) in
@@ -302,7 +302,7 @@ Later playlist runs skip those videos without asking YouTube again (they
 do not count against `--max-pages`, and do not make the run exit 1):
 
 ```
-Playlist "My list": 1 saved, 20 already in ~/Downloads/com.youtube, 0 without transcript.
+Playlist "My list": 1 saved, 20 already in ./com.youtube, 0 without transcript.
 3 video(s) skipped: recorded earlier as having no transcript (use --force to try them again).
 ```
 
@@ -316,7 +316,7 @@ block or a network error is passing, and never recorded.
 doublefinger list
 ```
 
-Lists all crawl output directories under `base_dir`. Displays directory name, file count, total size, and last modified date.
+Lists all crawl output directories under `base_dir` (by default, the current directory). Displays directory name, file count, total size, and last modified date.
 
 ### `merge`
 
@@ -358,7 +358,7 @@ doublefinger merge com.site com.site.docs --into com.site.all
   copy      com.site.docs/docs-api.md → docs-api.md
   replace   com.site.docs/docs-intro.md (newer than the copy already merged)
 
-Merged 2 directories into ~/Downloads/com.site.all: 3 page(s), 3 copied, 0 duplicate(s) skipped.
+Merged 2 directories into ./com.site.all: 3 page(s), 3 copied, 0 duplicate(s) skipped.
 ```
 
 The merge is **non-destructive**: sources are copied, never moved or removed,
@@ -421,7 +421,7 @@ doublefinger crawl https://docs.crawl4ai.com/core/ --max-pages 10
 doublefinger crawl https://docs.crawl4ai.com/core/ --browser
 
 # Custom output directory
-doublefinger crawl https://docs.crawl4ai.com/core/ --output-dir /tmp/my-crawl
+doublefinger crawl https://docs.crawl4ai.com/core/ -o /tmp/my-crawl
 
 # Explicit match pattern
 doublefinger crawl https://docs.crawl4ai.com/ --match "https://docs.crawl4ai.com/**"
@@ -435,7 +435,7 @@ doublefinger crawl https://jobs.proximus.com/be/en/proximus \
 
 ```bash
 doublefinger crawl "https://www.youtube.com/watch?v=dQw4w9WgXcQ" --yt
-# → ~/Downloads/com.youtube/dQw4w9WgXcQ.md
+# → ./com.youtube/dQw4w9WgXcQ.md
 
 # Every video of a playlist, one note each, already saved ones skipped
 doublefinger crawl "https://www.youtube.com/playlist?list=PLxxxxxxxx" --yt
@@ -485,7 +485,7 @@ To run the command from the checkout without reinstalling:
 
 | File | Covers |
 |------|--------|
-| `tests/test_config.py` | Config creation with defaults, reading existing config, tilde expansion in `base_dir`, malformed TOML error handling, CLI flag overrides, console script declared in `pyproject.toml` points at a callable, `python -m doublefinger` runs the same `main`, `--version` |
+| `tests/test_config.py` | Config creation with defaults, reading existing config, tilde expansion in `base_dir`, default `base_dir` following the current directory, `crawl` output directory with and without `-o`/`--output-dir`, malformed TOML error handling, CLI flag overrides, console script declared in `pyproject.toml` points at a callable, `python -m doublefinger` runs the same `main`, `--version` |
 | `tests/test_outputs.py` | URL normalization (slash, case, port, fragment, tracking params, query sorting), output directory name derivation (5 URL cases), per-page filename derivation including query and long-name truncation, directory creation, `list` metadata |
 | `tests/test_manifest.py` | Manifest save/load round-trip, content hashing, corrupt and malformed manifest handling, recorded-page checks against files on disk, exclusion from `list` counts, `unavailable` records (round-trip, old manifests without the section, malformed section, cleared when the page is saved) |
 | `tests/test_merge.py` | `unavailable` records kept from sources and destination, dropped when a merged page covers them; directory resolution by name or path, de-duplication by URL and by content hash, recency arbitration, filename conflict renaming, manifest-less directories, destination preservation, dry run, source immutability, error cases, CLI parsing |
@@ -518,6 +518,15 @@ Known gaps with the application contract (`apps/SPECS.md`), on purpose for now:
 ---
 
 ## Changelog
+
+### v0.5.0 — 2026-12-31 — Save in the current directory
+- `base_dir` defaults to `"."`: without `-o`, `crawl` (and `--yt`) saves in
+  the directory the command is run from instead of `~/Downloads`; `list` and
+  `merge` look there too
+- Added `-o` as a short form of `--output-dir`
+- Upgrading: an existing `~/.config/doublefinger/config.toml` keeps its
+  `base_dir`. Set it to `"."` to get the new behaviour
+- TDD: 3 new tests written and passing
 
 ### v0.4.0 — 2026-12-29 — Packaging
 - doublefinger is now a Python package with a `pyproject.toml`, following
