@@ -46,6 +46,11 @@ if [ -d "$VENV_DIR" ]; then
     if [ "$venv_version" != "$python_version" ] || ! "$VENV_DIR/bin/python" -c '' 2>/dev/null; then
         echo "Rebuilding $VENV_DIR: built for Python ${venv_version:-?}, python3 is now $python_version."
         rm -rf "$VENV_DIR"
+    elif [ "$(head -1 "$VENV_DIR/bin/pip" 2>/dev/null)" != "#!$VENV_DIR/bin/python3" ]; then
+        # A venv's scripts hardcode its path in their shebang: a checkout moved
+        # since (e.g. ~/doublefinger -> ~/apps/doublefinger) breaks them all.
+        echo "Rebuilding $VENV_DIR: it was created elsewhere and moved here."
+        rm -rf "$VENV_DIR"
     fi
 fi
 if [ ! -d "$VENV_DIR" ]; then
