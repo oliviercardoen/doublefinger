@@ -28,6 +28,13 @@ base_dir = "."
 [crawl]
 default_max_pages = 0
 default_format = "markdown"
+
+[youtube]
+# Average seconds between two videos of a playlist (varied by +/- 50%).
+pause = 3.0
+# Proxy for every YouTube request, e.g. "http://user:pass@host:port".
+# Empty: connect directly.
+proxy = ""
 """
 
 DEFAULT_CONFIG_PATH = Path("~/.config/doublefinger/config.toml").expanduser()
@@ -41,7 +48,7 @@ def load_config(config_path: Path = DEFAULT_CONFIG_PATH) -> dict:
             ~/.config/doublefinger/config.toml.
 
     Returns:
-        A dict with at least the keys ``output`` and ``crawl``, each
+        A dict with at least the keys ``output``, ``crawl`` and ``youtube``, each
         containing their respective settings. ``output.base_dir`` is
         always returned as an absolute path: tilde expanded, relative
         paths (such as the default ``"."``) taken from the current directory.
@@ -62,9 +69,21 @@ def load_config(config_path: Path = DEFAULT_CONFIG_PATH) -> dict:
     # Fill in any keys that may be missing from a partial config file.
     cfg.setdefault("output", {})
     cfg.setdefault("crawl", {})
+    cfg.setdefault("youtube", {})
     cfg["output"].setdefault("base_dir", ".")
     cfg["crawl"].setdefault("default_max_pages", 0)
     cfg["crawl"].setdefault("default_format", "markdown")
+    cfg["youtube"].setdefault("pause", 3.0)
+    cfg["youtube"].setdefault("proxy", "")
+
+    pause = cfg["youtube"]["pause"]
+    if isinstance(pause, bool) or not isinstance(pause, (int, float)) or pause < 0:
+        raise ConfigError(
+            f"Invalid youtube.pause in {config_path}: {pause!r} (expected a number of seconds >= 0)"
+        )
+    cfg["youtube"]["pause"] = float(pause)
+    if not isinstance(cfg["youtube"]["proxy"], str):
+        raise ConfigError(f"Invalid youtube.proxy in {config_path}: expected a URL string")
 
     # Always expose base_dir as an absolute path, so callers never see a tilde
     # and messages show where the files really are.
@@ -89,8 +108,8 @@ def apply_overrides(cfg: dict, output_dir: str = None, max_pages: int = None) ->
         overrides applied. The original ``cfg`` is not mutated.
     """
     result = {
-        "output": dict(cfg["output"]),
-        "crawl": dict(cfg["crawl"]),
+        section: dict(values) if isinstance(values, dict) else values
+        for section, values in cfg.items()
     }
     if output_dir is not None:
         result["output"]["base_dir"] = output_dir

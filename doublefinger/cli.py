@@ -27,7 +27,7 @@ from .config import ConfigError, load_config, apply_overrides
 from .crawler import derive_match_pattern, crawl_site
 from .merge import merge_outputs, resolve_output_dir
 from .outputs import derive_output_name, ensure_output_dir, list_outputs
-from .youtube import OUTPUT_DIR_NAME as YOUTUBE_DIR_NAME, save_youtube
+from .youtube import OUTPUT_DIR_NAME as YOUTUBE_DIR_NAME, save_youtube, validate_proxy
 
 from . import __version__
 
@@ -49,6 +49,11 @@ def cmd_crawl(args: argparse.Namespace, cfg: dict) -> None:
     if args.yt:
         cmd_youtube(args, cfg)
         return
+
+    youtube_only = [flag for flag, used in (("--pause", args.pause is not None),
+                                            ("--proxy", args.proxy is not None)) if used]
+    if youtube_only:
+        print(f"Note: {', '.join(youtube_only)} only apply with --yt, ignored", file=sys.stderr)
 
     match_pattern = args.match or derive_match_pattern(args.url)
 
@@ -88,6 +93,9 @@ def cmd_youtube(args: argparse.Namespace, cfg: dict) -> None:
     several playlists are fetched once.
 
     ``--max-pages`` caps the number of videos fetched from a playlist.
+    ``--pause`` and ``--proxy`` override ``youtube.pause`` and
+    ``youtube.proxy`` from the config file; an empty ``--proxy ""``
+    disables a proxy set in the config.
     Flags that only make sense for crawling a site (``--match``,
     ``--exclude``, ``--lang``, ``--browser``, ``--no-cache``, ``--wait``)
     are ignored, with a notice.
@@ -120,7 +128,17 @@ def cmd_youtube(args: argparse.Namespace, cfg: dict) -> None:
 
     ensure_output_dir(output_dir)
     max_videos = args.max_pages if args.max_pages is not None else cfg["crawl"]["default_max_pages"]
-    if not save_youtube(args.url, output_dir, resume=not args.force, max_videos=max_videos):
+    youtube_cfg = cfg.get("youtube", {})
+    pause = args.pause if args.pause is not None else youtube_cfg.get("pause", 3.0)
+    proxy = args.proxy if args.proxy is not None else youtube_cfg.get("proxy", "")
+    if proxy:
+        try:
+            validate_proxy(proxy)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+    if not save_youtube(args.url, output_dir, resume=not args.force, max_videos=max_videos,
+                        pause=pause, proxy=proxy or None):
         sys.exit(1)
 
 
@@ -202,6 +220,31 @@ def _human_size(size: int) -> str:
             return f"{size:.1f}{unit}"
         size /= 1024
     return f"{size:.1f}TB"
+
+
+def _non_negative_float(value: str) -> float:
+    """Argparse type function that accepts only non-negative numbers of seconds.
+
+    Raises:
+        argparse.ArgumentTypeError: If ``value`` is not a number, or is negative.
+    """
+    try:
+        fvalue = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of seconds")
+    if fvalue < 0 or fvalue != fvalue or fvalue == float("inf"):
+        raise argparse.ArgumentTypeError(f"{value!r} must be a finite number >= 0")
+    return fvalue
+
+
+def _proxy_url(value: str) -> str:
+    """Argparse type function for ``--proxy``: a proxy URL, or "" for none."""
+    if value == "":
+        return value
+    try:
+        return validate_proxy(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc))
 
 
 def _non_negative_int(value: str) -> int:
@@ -302,6 +345,29 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Seconds to wait after page load before extracting content. "
             "Use with --browser for JavaScript-heavy pages (default: 0)"
+        ),
+    )
+
+    crawl_p.add_argument(
+        "--pause",
+        type=_non_negative_float,
+        default=None,
+        metavar="SECONDS",
+        help=(
+            "With --yt and a playlist: average seconds between two videos, "
+            "varied at random by +/- 50%% (default: youtube.pause from the "
+            "config, 3)"
+        ),
+    )
+    crawl_p.add_argument(
+        "--proxy",
+        type=_proxy_url,
+        default=None,
+        metavar="URL",
+        help=(
+            "With --yt: send every request to YouTube through this proxy, "
+            "http://[user:password@]host:port (default: youtube.proxy from "
+            "the config; \"\" for none)"
         ),
     )
 

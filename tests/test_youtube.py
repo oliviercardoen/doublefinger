@@ -290,6 +290,108 @@ class TestYoutubeCli(unittest.TestCase):
                     cmd_crawl(args, cfg)
             self.assertEqual(ctx.exception.code, 1)
 
+    def test_pause_and_proxy_default_to_the_config(self):
+        from doublefinger.cli import cmd_crawl
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._parse(["crawl", PLAYLIST_URL, "--yt"])
+            cfg = {"output": {"base_dir": tmp}, "crawl": {"default_max_pages": 0},
+                   "youtube": {"pause": 7.0, "proxy": "http://u:p@proxy.example:3128"}}
+            with mock.patch("doublefinger.cli.save_youtube", return_value=True) as save:
+                cmd_crawl(args, cfg)
+            self.assertEqual(save.call_args.kwargs["pause"], 7.0)
+            self.assertEqual(save.call_args.kwargs["proxy"], "http://u:p@proxy.example:3128")
+
+    def test_pause_and_proxy_flags_override_the_config(self):
+        from doublefinger.cli import cmd_crawl
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._parse(["crawl", PLAYLIST_URL, "--yt", "--pause", "10",
+                                "--proxy", "http://other.example:8080"])
+            cfg = {"output": {"base_dir": tmp}, "crawl": {"default_max_pages": 0},
+                   "youtube": {"pause": 3.0, "proxy": "http://proxy.example:3128"}}
+            with mock.patch("doublefinger.cli.save_youtube", return_value=True) as save:
+                cmd_crawl(args, cfg)
+            self.assertEqual(save.call_args.kwargs["pause"], 10.0)
+            self.assertEqual(save.call_args.kwargs["proxy"], "http://other.example:8080")
+
+    def test_empty_proxy_flag_disables_the_config_proxy(self):
+        from doublefinger.cli import cmd_crawl
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._parse(["crawl", PLAYLIST_URL, "--yt", "--proxy", ""])
+            cfg = {"output": {"base_dir": tmp}, "crawl": {"default_max_pages": 0},
+                   "youtube": {"pause": 3.0, "proxy": "http://proxy.example:3128"}}
+            with mock.patch("doublefinger.cli.save_youtube", return_value=True) as save:
+                cmd_crawl(args, cfg)
+            self.assertIsNone(save.call_args.kwargs["proxy"])
+
+    def test_bad_pause_or_proxy_rejected(self):
+        for argv in (["--pause", "-1"], ["--pause", "abc"], ["--proxy", "proxy.example:8080"],
+                     ["--proxy", "socks5://proxy.example:1080"], ["--proxy", "http://proxy.example"]):
+            with self.subTest(argv=argv), mock.patch("sys.stderr"):
+                with self.assertRaises(SystemExit):
+                    self._parse(["crawl", PLAYLIST_URL, "--yt", *argv])
+
+    def test_invalid_proxy_in_config_exits(self):
+        from doublefinger.cli import cmd_crawl
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._parse(["crawl", PLAYLIST_URL, "--yt"])
+            cfg = {"output": {"base_dir": tmp}, "crawl": {"default_max_pages": 0},
+                   "youtube": {"pause": 3.0, "proxy": "not a url"}}
+            with mock.patch("doublefinger.cli.save_youtube") as save, mock.patch("sys.stderr"):
+                with self.assertRaises(SystemExit) as ctx:
+                    cmd_crawl(args, cfg)
+            self.assertEqual(ctx.exception.code, 1)
+            save.assert_not_called()
+
+
+class TestPauseAndProxy(unittest.TestCase):
+    def test_pause_varies_within_half_of_the_average(self):
+        from doublefinger.youtube import pause_duration
+        values = [pause_duration(4.0) for _ in range(200)]
+        self.assertTrue(all(2.0 <= v <= 6.0 for v in values))
+        self.assertGreater(len(set(values)), 1)
+
+    def test_zero_pause_stays_zero(self):
+        from doublefinger.youtube import pause_duration
+        self.assertEqual(pause_duration(0), 0.0)
+
+    def test_proxy_description_hides_credentials(self):
+        from doublefinger.youtube import describe_proxy
+        self.assertEqual(describe_proxy("http://user:secret@proxy.example:3128"), "proxy.example:3128")
+
+    def test_transcript_api_built_with_the_proxy(self):
+        from doublefinger import youtube
+        api_class = mock.MagicMock()
+        config_class = mock.MagicMock()
+        with mock.patch.object(youtube, "YouTubeTranscriptApi", api_class), \
+             mock.patch.object(youtube, "GenericProxyConfig", config_class):
+            youtube._new_api("http://proxy.example:3128")
+        config_class.assert_called_once_with(http_url="http://proxy.example:3128",
+                                             https_url="http://proxy.example:3128")
+        api_class.assert_called_once_with(proxy_config=config_class.return_value)
+
+    def test_video_info_fetched_through_the_proxy(self):
+        from doublefinger.youtube import fetch_video_info
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps({"title": "T"}).encode()
+        opener = mock.MagicMock()
+        opener.open.return_value = response
+        with mock.patch("doublefinger.youtube.build_opener", return_value=opener) as build, \
+             mock.patch("doublefinger.youtube.urlopen") as direct:
+            self.assertEqual(fetch_video_info(VIDEO_ID, proxy="http://proxy.example:3128"), {"title": "T"})
+        build.assert_called_once()
+        direct.assert_not_called()
+
+    def test_playlist_listed_through_the_proxy(self):
+        from doublefinger.youtube import list_playlist
+        ydl = mock.MagicMock()
+        ydl.__enter__.return_value = ydl
+        ydl.extract_info.return_value = {"title": "L", "entries": []}
+        yt_dlp = mock.MagicMock(YoutubeDL=mock.MagicMock(return_value=ydl))
+        with mock.patch("doublefinger.youtube.yt_dlp", yt_dlp):
+            list_playlist(PLAYLIST_ID, proxy="http://proxy.example:3128")
+        self.assertEqual(yt_dlp.YoutubeDL.call_args.args[0]["proxy"], "http://proxy.example:3128")
+
 
 PLAYLIST_ID = "PLabcDEF123"
 PLAYLIST_URL = f"https://www.youtube.com/playlist?list={PLAYLIST_ID}"
@@ -448,10 +550,59 @@ class TestSavePlaylist(unittest.TestCase):
 
     def test_pause_between_fetches_only(self):
         from doublefinger.youtube import save_playlist
-        with mock.patch("doublefinger.youtube.time.sleep") as sleep:
+        with mock.patch("doublefinger.youtube.time.sleep") as sleep, \
+             mock.patch("doublefinger.youtube.random.uniform", return_value=1.7) as uniform:
             save_playlist(PLAYLIST_URL, self.dir, api=_api_for(),
-                          lister=lambda pid: ("L", [VIDEO_ID, OTHER_ID]), pause=1.5)
-        sleep.assert_called_once_with(1.5)
+                          lister=lambda pid: ("L", [VIDEO_ID, OTHER_ID]), pause=2.0)
+        uniform.assert_called_once_with(1.0, 3.0)
+        sleep.assert_called_once_with(1.7)
+
+    def test_default_lister_goes_through_the_proxy(self):
+        from doublefinger.youtube import save_playlist
+        with mock.patch("doublefinger.youtube.list_playlist", return_value=("L", [])) as lister:
+            save_playlist(PLAYLIST_URL, self.dir, api=_api_for(), pause=0,
+                          proxy="http://p.example:8080")
+        lister.assert_called_once_with(PLAYLIST_ID, proxy="http://p.example:8080")
+
+    def test_title_fetched_through_the_proxy(self):
+        from doublefinger import youtube
+        self._save([VIDEO_ID], _api_for(), proxy="http://p.example:8080")
+        youtube.fetch_video_info.assert_called_with(VIDEO_ID, proxy="http://p.example:8080")
+
+    def test_unreachable_proxy_stops_the_run_with_a_clear_message(self):
+        from doublefinger import youtube
+
+        class DeadProxy(Exception):
+            pass
+
+        api = mock.MagicMock()
+        api.list.side_effect = DeadProxy()
+        with mock.patch.object(youtube, "ProxyError", DeadProxy):
+            with self.assertRaises(SystemExit) as ctx:
+                self._save([VIDEO_ID, OTHER_ID], api)
+        self.assertIn("Cannot reach the proxy", str(ctx.exception.code))
+        self.assertEqual(api.list.call_count, 1)
+
+    def test_network_error_does_not_stop_the_run(self):
+        from doublefinger import youtube
+
+        class Offline(Exception):
+            pass
+
+        good = _api_for()
+        api = mock.MagicMock()
+        api.list.side_effect = [Offline(), good.list(OTHER_ID)]
+        with mock.patch.object(youtube, "RequestException", Offline):
+            report = self._save([VIDEO_ID, OTHER_ID], api)
+        self.assertEqual(report["saved"], [OTHER_ID])
+        self.assertEqual(report["failed"][0][0], VIDEO_ID)
+        self.assertIsNone(self._unavailable(VIDEO_ID))
+
+    def test_blocked_message_suggests_pause_and_proxy(self):
+        self._save([VIDEO_ID, OTHER_ID], _api_for(blocked=(VIDEO_ID,)))
+        printed = " ".join(str(c.args[0]) for c in print.call_args_list if c.args)
+        self.assertIn("--pause", printed)
+        self.assertIn("--proxy", printed)
 
     def _unavailable(self, video_id):
         from doublefinger.manifest import load_manifest, unavailable_entry
@@ -550,6 +701,8 @@ class TestSaveYoutube(unittest.TestCase):
             self.assertTrue(save_youtube(PLAYLIST_URL, Path("/tmp"), max_videos=3))
         playlist.assert_called_once()
         self.assertEqual(playlist.call_args.kwargs["max_videos"], 3)
+        self.assertIn("pause", playlist.call_args.kwargs)
+        self.assertIsNone(playlist.call_args.kwargs["proxy"])
         single.assert_not_called()
 
     def test_failed_video_makes_the_playlist_incomplete(self):

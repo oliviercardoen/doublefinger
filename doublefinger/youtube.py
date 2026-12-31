@@ -36,16 +36,22 @@ age-restricted) is recorded in the manifest's ``unavailable`` section, and
 playlist runs skip those videos instead of asking YouTube again. ``--force``
 retries them; a single-video run always tries, and updates the record.
 Passing failures (a block, a network error) are never recorded.
+
+Staying under YouTube's rate limit: playlist fetches are spaced by a pause
+that varies at random around its average (``--pause``), and every request
+— transcript, title, playlist listing — can go through a proxy
+(``--proxy``), such as a rotating residential one.
 """
 
 import json
+import random
 import re
 import time
 from datetime import date
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode, urlparse
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener, urlopen
 
 try:
     from youtube_transcript_api import (
@@ -68,6 +74,21 @@ try:
     _BLOCKING_ERRORS = (RequestBlocked, IpBlocked)
 except ImportError:
     _BLOCKING_ERRORS = ()
+
+try:
+    from youtube_transcript_api.proxies import GenericProxyConfig
+except ImportError:
+    GenericProxyConfig = None
+
+try:
+    # youtube-transcript-api talks to YouTube through requests.
+    from requests.exceptions import ProxyError, RequestException
+except ImportError:
+    class ProxyError(Exception):
+        """Placeholder so ``except`` clauses work without requests."""
+
+    class RequestException(Exception):
+        """Placeholder so ``except`` clauses work without requests."""
 
 try:
     # Failures that belong to the video and will not change by asking
@@ -114,9 +135,19 @@ OUTPUT_DIR_NAME = "com.youtube"
 # each opened by a timestamp linking back to that moment of the video.
 PARAGRAPH_SECONDS = 60
 
-# Pause between two videos of a playlist, so a long playlist does not hit
-# YouTube with a burst of requests (which is what gets an IP blocked).
-PAUSE_SECONDS = 1.0
+# Average pause between two videos of a playlist, so a long playlist does
+# not hit YouTube with a burst of requests (which is what gets an IP
+# blocked). Each pause is drawn at random within +/- PAUSE_JITTER of it:
+# evenly spaced requests look like a robot.
+PAUSE_SECONDS = 3.0
+PAUSE_JITTER = 0.5
+
+# Proxy URL schemes accepted by --proxy. SOCKS would need PySocks.
+PROXY_SCHEMES = ("http", "https")
+
+# Printed when YouTube blocks the IP.
+_BLOCKED_HINT = ("To avoid it: a longer --pause between videos, --max-pages to "
+                 "spread a playlist over several runs, or --proxy.")
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _YOUTUBE_HOSTS = {
@@ -209,12 +240,14 @@ def watch_url(video_id: str) -> str:
     return normalize_url(f"https://www.youtube.com/watch?v={video_id}")
 
 
-def fetch_video_info(video_id: str, timeout: float = 10) -> dict:
+def fetch_video_info(video_id: str, timeout: float = 10, proxy: str = None) -> dict:
     """Return the video's title and channel from YouTube's oEmbed endpoint.
 
     Args:
         video_id: The video ID.
         timeout: Seconds before the request is abandoned.
+        proxy: Proxy URL to send the request through; ``None`` connects
+            directly.
 
     Returns:
         A dict with ``title``, ``author_name`` and ``author_url`` when
@@ -222,8 +255,14 @@ def fetch_video_info(video_id: str, timeout: float = 10) -> dict:
         yields an empty dict: the title is a nicety, not a requirement.
     """
     query = urlencode({"url": f"https://www.youtube.com/watch?v={video_id}", "format": "json"})
+    url = f"{_OEMBED_URL}?{query}"
+    if proxy:
+        opener = build_opener(ProxyHandler({"http": proxy, "https": proxy}))
+        open_url = opener.open
+    else:
+        open_url = urlopen
     try:
-        with urlopen(f"{_OEMBED_URL}?{query}", timeout=timeout) as response:
+        with open_url(url, timeout=timeout) as response:
             data = json.load(response)
     except (URLError, OSError, ValueError):
         return {}
@@ -364,10 +403,48 @@ class TranscriptError(Exception):
         self.permanent = permanent
 
 
-def _new_api():
-    """Return a ``YouTubeTranscriptApi``, or exit if the library is missing."""
+def validate_proxy(proxy: str) -> str:
+    """Return ``proxy`` if it is a usable proxy URL, else raise ValueError.
+
+    Accepted: ``http://[user:password@]host:port`` or the ``https://``
+    form. The port is required: proxies rarely listen on 80 or 443.
+    """
+    parsed = urlparse(proxy)
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if parsed.scheme not in PROXY_SCHEMES or not parsed.hostname or port is None:
+        raise ValueError(
+            f"{proxy!r} is not a proxy URL (expected http://[user:password@]host:port)"
+        )
+    return proxy
+
+
+def describe_proxy(proxy: str) -> str:
+    """Return ``host:port`` of a proxy URL, without its credentials, for messages."""
+    parsed = urlparse(proxy)
+    return f"{parsed.hostname}:{parsed.port}"
+
+
+def pause_duration(pause: float) -> float:
+    """Return a pause drawn at random around ``pause`` (+/- PAUSE_JITTER)."""
+    if pause <= 0:
+        return 0.0
+    return random.uniform(pause * (1 - PAUSE_JITTER), pause * (1 + PAUSE_JITTER))
+
+
+def _new_api(proxy: str = None):
+    """Return a ``YouTubeTranscriptApi``, or exit if the library is missing.
+
+    Args:
+        proxy: Proxy URL every transcript request goes through; ``None``
+            connects directly.
+    """
     if YouTubeTranscriptApi is None:
         raise SystemExit("youtube-transcript-api is missing: run ./install.sh to install dependencies.")
+    if proxy:
+        return YouTubeTranscriptApi(proxy_config=GenericProxyConfig(http_url=proxy, https_url=proxy))
     return YouTubeTranscriptApi()
 
 
@@ -382,7 +459,7 @@ def _remember_unavailable(manifest: dict, output_dir: Path, video_id: str, reaso
     save_manifest(output_dir, manifest)
 
 
-def _fetch_and_write(video_id: str, output_dir: Path, manifest: dict, api) -> Path:
+def _fetch_and_write(video_id: str, output_dir: Path, manifest: dict, api, proxy: str = None) -> Path:
     """Fetch one video's transcript, write its note, record it in ``manifest``.
 
     The manifest is saved after the note is written, so an interrupted
@@ -410,8 +487,16 @@ def _fetch_and_write(video_id: str, output_dir: Path, manifest: dict, api) -> Pa
     except LookupError as exc:
         _remember_unavailable(manifest, output_dir, video_id, str(exc))
         raise TranscriptError(str(exc), permanent=True) from exc
+    except ProxyError as exc:
+        # No video can be fetched until the proxy answers: stop the run.
+        raise SystemExit(
+            "Cannot reach the proxy: check --proxy (or youtube.proxy in the config). "
+            "Videos saved so far are kept."
+        ) from exc
+    except RequestException as exc:
+        raise TranscriptError(f"network error ({type(exc).__name__})") from exc
 
-    info = fetch_video_info(video_id)
+    info = fetch_video_info(video_id, proxy=proxy)
     content = build_markdown(video_id, fetched, info, transcript.language, date.today())
     path = _note_path(output_dir, video_id)
     path.write_text(content, encoding="utf-8")
@@ -423,7 +508,7 @@ def _fetch_and_write(video_id: str, output_dir: Path, manifest: dict, api) -> Pa
     return path
 
 
-def save_transcript(url: str, output_dir: Path, resume: bool = True, api=None):
+def save_transcript(url: str, output_dir: Path, resume: bool = True, api=None, proxy: str = None):
     """Fetch a video's transcript and write it to ``output_dir/<id>.md``.
 
     Args:
@@ -434,13 +519,16 @@ def save_transcript(url: str, output_dir: Path, resume: bool = True, api=None):
             in ``output_dir`` is not fetched again.
         api: A ``YouTubeTranscriptApi`` instance; one is created when
             omitted. Tests pass a stub.
+        proxy: Proxy URL for every request to YouTube; ``None`` connects
+            directly.
 
     Returns:
         The path of the Markdown file, or ``None`` when the video was
         skipped because its note is already there.
 
     Raises:
-        SystemExit: If ``url`` is not a YouTube video, if
+        SystemExit: If ``url`` is not a YouTube video, if the proxy cannot
+            be reached, if
             youtube-transcript-api is not installed, or if YouTube provides
             no transcript for the video.
     """
@@ -458,14 +546,16 @@ def save_transcript(url: str, output_dir: Path, resume: bool = True, api=None):
         print(f"Already saved: {path} (use --force to fetch it again)")
         return None
 
-    api = api or _new_api()
+    api = api or _new_api(proxy)
     print(f"Fetching transcript: {watch_url(video_id)}")
     # Always loaded, even under --force: forcing means "fetch this video
     # again", not "forget every other video recorded here".
     manifest = load_manifest(output_dir)
     try:
-        return _fetch_and_write(video_id, output_dir, manifest, api)
+        return _fetch_and_write(video_id, output_dir, manifest, api, proxy)
     except TranscriptError as exc:
+        if exc.blocked:
+            raise SystemExit(f"No transcript for {video_id}: {exc}. {_BLOCKED_HINT}") from exc
         raise SystemExit(f"No transcript for {video_id}: {exc}") from exc
 
 
@@ -482,7 +572,7 @@ class _SilentLogger:
     info = warning = error = debug
 
 
-def list_playlist(playlist_id: str):
+def list_playlist(playlist_id: str, proxy: str = None):
     """Return a playlist's title and the IDs of its videos, in order.
 
     Reads the playlist with yt-dlp in "flat" mode: only the list is fetched,
@@ -491,6 +581,7 @@ def list_playlist(playlist_id: str):
 
     Args:
         playlist_id: The ``list=`` value of the playlist URL.
+        proxy: Proxy URL yt-dlp goes through; ``None`` connects directly.
 
     Returns:
         A ``(title, video_ids)`` tuple.
@@ -510,6 +601,8 @@ def list_playlist(playlist_id: str):
         "skip_download": True,
         "logger": _SilentLogger(),
     }
+    if proxy:
+        options["proxy"] = proxy
     url = f"https://www.youtube.com/playlist?list={playlist_id}"
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
@@ -529,8 +622,9 @@ def save_playlist(
     resume: bool = True,
     max_videos: int = 0,
     api=None,
-    lister=list_playlist,
+    lister=None,
     pause: float = PAUSE_SECONDS,
+    proxy: str = None,
 ) -> dict:
     """Save the transcript of every video of a playlist, one note per video.
 
@@ -556,9 +650,13 @@ def save_playlist(
             limit. Skipped videos do not count.
         api: A ``YouTubeTranscriptApi``; created when needed if omitted.
         lister: Function returning ``(title, video_ids)`` for a playlist
-            ID. Tests pass a stub.
-        pause: Seconds to wait between two fetches, to stay polite with
-            YouTube over long playlists.
+            ID; :func:`list_playlist` through ``proxy`` when omitted. Tests
+            pass a stub.
+        pause: Average seconds to wait between two fetches, to stay under
+            YouTube's rate limit over long playlists. Each pause is drawn
+            at random within +/- 50% of it (:func:`pause_duration`).
+        proxy: Proxy URL for every request to YouTube; ``None`` connects
+            directly.
 
     Returns:
         A report dict: ``title``, ``saved``, ``skipped`` (note already
@@ -575,6 +673,9 @@ def save_playlist(
     if playlist_id is None:
         raise SystemExit(f"Not a YouTube playlist URL: {url}")
 
+    if lister is None:
+        def lister(pid):
+            return list_playlist(pid, proxy=proxy)
     title, listed = lister(playlist_id)
     video_ids = []
     for video_id in listed:
@@ -604,13 +705,13 @@ def save_playlist(
         if max_videos and fetched >= max_videos:
             break
         if fetched and pause:
-            time.sleep(pause)
+            time.sleep(pause_duration(pause))
         fetched += 1
 
-        api = api or _new_api()
+        api = api or _new_api(proxy)
         print(f"[{index}/{total}] {watch_url(video_id)}")
         try:
-            _fetch_and_write(video_id, output_dir, manifest, api)
+            _fetch_and_write(video_id, output_dir, manifest, api, proxy)
             report["saved"].append(video_id)
         except TranscriptError as exc:
             report["failed"].append((video_id, str(exc)))
@@ -618,7 +719,8 @@ def save_playlist(
             if exc.blocked:
                 report["stopped"] = True
                 print("Stopping: YouTube is refusing requests from this IP. "
-                      "Run the same command later; saved videos will be skipped.")
+                      "Run the same command later; saved videos will be skipped. "
+                      + _BLOCKED_HINT)
                 break
 
     print(
@@ -634,19 +736,33 @@ def save_playlist(
     return report
 
 
-def save_youtube(url: str, output_dir: Path, resume: bool = True, max_videos: int = 0) -> bool:
+def save_youtube(
+    url: str,
+    output_dir: Path,
+    resume: bool = True,
+    max_videos: int = 0,
+    pause: float = PAUSE_SECONDS,
+    proxy: str = None,
+) -> bool:
     """Save the transcript(s) behind a YouTube URL: a playlist or one video.
 
     A playlist URL (``…/playlist?list=…``) saves every video of it; any
     other YouTube URL saves that one video, even when it carries a
     ``list=`` parameter (it was opened from a playlist).
 
+    ``pause`` (average seconds between two videos of a playlist) and
+    ``proxy`` (a proxy URL for every request) help stay under YouTube's
+    rate limit; see :func:`save_playlist`.
+
     Returns:
         True when everything asked for was saved or already present;
         False when at least one video of a playlist could not be saved.
     """
+    if proxy:
+        print(f"Through proxy {describe_proxy(proxy)}")
     if extract_playlist_id(url):
-        report = save_playlist(url, output_dir, resume=resume, max_videos=max_videos)
+        report = save_playlist(url, output_dir, resume=resume, max_videos=max_videos,
+                               pause=pause, proxy=proxy)
         return not report["failed"]
-    save_transcript(url, output_dir, resume=resume)
+    save_transcript(url, output_dir, resume=resume, proxy=proxy)
     return True

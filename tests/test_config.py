@@ -56,6 +56,38 @@ class TestConfigDefaults(unittest.TestCase):
                     self.assertEqual(cfg["output"]["base_dir"], str(workdir))
             os.chdir(previous)
 
+    def test_youtube_defaults_when_section_missing(self):
+        from doublefinger.config import load_config
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config.toml"
+            config_path.write_text('[output]\nbase_dir = "."\n')
+            cfg = load_config(config_path=config_path)
+            self.assertEqual(cfg["youtube"], {"pause": 3.0, "proxy": ""})
+
+    def test_youtube_values_read_from_file(self):
+        from doublefinger.config import load_config
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config.toml"
+            config_path.write_text('[youtube]\npause = 8\nproxy = "http://proxy.example:3128"\n')
+            cfg = load_config(config_path=config_path)
+            self.assertEqual(cfg["youtube"]["pause"], 8.0)
+            self.assertEqual(cfg["youtube"]["proxy"], "http://proxy.example:3128")
+
+    def test_invalid_youtube_pause_raises(self):
+        from doublefinger.config import load_config, ConfigError
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config.toml"
+            for value in ("-1", '"slow"', "true"):
+                config_path.write_text(f"[youtube]\npause = {value}\n")
+                with self.subTest(value=value), self.assertRaises(ConfigError):
+                    load_config(config_path=config_path)
+
+    def test_overrides_keep_the_youtube_section(self):
+        from doublefinger.config import apply_overrides
+        cfg = {"output": {"base_dir": "/tmp"}, "crawl": {"default_max_pages": 0},
+               "youtube": {"pause": 3.0, "proxy": ""}}
+        self.assertEqual(apply_overrides(cfg, max_pages=2)["youtube"], {"pause": 3.0, "proxy": ""})
+
     def test_malformed_toml_raises_clear_error(self):
         from doublefinger.config import load_config, ConfigError
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -146,7 +178,7 @@ class TestVersion(unittest.TestCase):
             build_parser().parse_args(["--version"])
         self.assertEqual(ctx.exception.code, 0)
         self.assertEqual(out.getvalue().strip(), f"doublefinger {__version__}")
-        self.assertEqual(__version__, "0.5.0")
+        self.assertEqual(__version__, "0.6.0")
 
 if __name__ == "__main__":
     unittest.main()

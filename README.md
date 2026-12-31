@@ -57,6 +57,8 @@ Created automatically with defaults on first run.
 | `output.base_dir` | `"."` | Root directory for all crawl outputs. `"."` is the directory the command is run from; set a fixed path (e.g. `"~/Downloads"`) to always use the same one |
 | `crawl.default_max_pages` | `0` | Max pages per crawl (0 = unlimited) |
 | `crawl.default_format` | `"markdown"` | Output format |
+| `youtube.pause` | `3.0` | `--yt` with a playlist: average seconds between two videos, varied at random by ±50% |
+| `youtube.proxy` | `""` | `--yt`: proxy for every request to YouTube, `http://[user:password@]host:port`. Empty: direct connection |
 
 **Override rules:** CLI flags always take precedence over config file values.
 
@@ -68,6 +70,10 @@ base_dir = "."
 [crawl]
 default_max_pages = 0
 default_format = "markdown"
+
+[youtube]
+pause = 3.0
+proxy = ""
 ```
 
 ---
@@ -94,6 +100,8 @@ doublefinger crawl <url> [options]
 | `--wait N` | Seconds to wait after page load before extracting content. Use with `--browser` for JS-heavy SPAs (default: 0) |
 | `--resume` | Skip pages already recorded in the output directory's manifest (this is the default) |
 | `--force` | Re-crawl every page and rebuild the manifest from scratch. Mutually exclusive with `--resume` |
+| `--pause SECONDS` | With `--yt` and a playlist: average seconds between two videos, varied at random by ±50% (default: `youtube.pause`, 3) — see [Avoiding a YouTube block](#avoiding-a-youtube-block) |
+| `--proxy URL` | With `--yt`: send every request to YouTube through this proxy (default: `youtube.proxy`; `""` for none) |
 
 **Output directory naming:**
 
@@ -196,7 +204,7 @@ returned the same empty shell: use `--browser --wait N`.
 ### YouTube transcripts (`crawl --yt`)
 
 ```
-doublefinger crawl <video-or-playlist-url> --yt [--max-pages N] [--output-dir PATH] [--force]
+doublefinger crawl <video-or-playlist-url> --yt [--max-pages N] [--pause SECONDS] [--proxy URL] [--output-dir PATH] [--force]
 ```
 
 Saves YouTube transcripts as Markdown, one file per video, without an API
@@ -263,8 +271,40 @@ need a signed-in account and cannot be read.
 
 `--max-pages N` caps the videos fetched in one run (videos already saved do
 not count), handy to try a long playlist or to spread it over several runs.
-A one-second pause separates two fetches, so a long playlist does not hit
-YouTube with a burst of requests.
+A pause separates two fetches (3 seconds on average, see below), so a long
+playlist does not hit YouTube with a burst of requests.
+
+**Quote the URL.** A URL with `&` (such as `watch?v=…&list=…`) must be in
+quotes: unquoted, the shell cuts the command at `&` and runs the first half
+in the background.
+
+#### Avoiding a YouTube block
+
+YouTube refuses requests from an IP that sends too many of them
+(`IpBlocked`, `RequestBlocked`). The run then stops; the videos saved so
+far are kept, and the same command later picks up where it ended. To get
+through long playlists:
+
+- **`--pause SECONDS`** spaces the videos further apart. Each pause is drawn
+  at random between half and one and a half times the value, since evenly
+  spaced requests look like a robot. `--pause 10` averages 10 s (5 to 15 s).
+  Set `youtube.pause` in the config to change the default.
+- **`--max-pages N`** spreads a playlist over several runs.
+- **`--proxy URL`** sends every request — transcripts, titles, the playlist
+  listing — through a proxy: `http://[user:password@]host:port` (or
+  `https://`). Cloud server IPs are blocked much sooner than home ones;
+  a rotating residential proxy, which changes IP on each request, is the
+  most reliable fix. With [Webshare](https://www.webshare.io/) "Residential"
+  proxies, for example:
+
+  ```bash
+  doublefinger crawl "https://www.youtube.com/playlist?list=PL…" --yt \
+      --proxy "http://USERNAME-rotate:PASSWORD@p.webshare.io:80"
+  ```
+
+  To always use it, set `youtube.proxy` in the config (`--proxy ""` turns
+  it off for one run). Messages show only `host:port`, never the password.
+  An unreachable proxy stops the run with an error.
 
 **No duplicates:** a note is named after its video ID, so a video whose
 `<video-id>.md` is already in the directory is skipped — whether it came
@@ -518,6 +558,23 @@ Known gaps with the application contract (`apps/SPECS.md`), on purpose for now:
 ---
 
 ## Changelog
+
+### v0.6.0 — 2026-12-31 — Avoiding YouTube blocks
+- Added `--pause SECONDS` (`--yt` with a playlist): average pause between two
+  videos, drawn at random within ±50%. The default goes from a fixed 1 s to
+  3 s on average, and is set by `youtube.pause` in the config
+- Added `--proxy URL` (`--yt`): transcripts, titles and playlist listings go
+  through an HTTP(S) proxy, e.g. a rotating residential one. Default from
+  `youtube.proxy`; `--proxy ""` disables it for one run. Messages never show
+  the proxy's credentials; an unreachable proxy stops the run with a clear
+  error instead of a traceback
+- When YouTube blocks the IP, the message now suggests `--pause`,
+  `--max-pages` and `--proxy`
+- A network error on one video is reported and the playlist goes on,
+  instead of a traceback
+- New `[youtube]` config section. Upgrading: an existing config file needs
+  no change, the defaults apply
+- TDD: 20 new tests written and passing (197 total)
 
 ### v0.5.0 — 2026-12-31 — Save in the current directory
 - `base_dir` defaults to `"."`: without `-o`, `crawl` (and `--yt`) saves in
