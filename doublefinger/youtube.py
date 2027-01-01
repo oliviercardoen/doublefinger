@@ -40,7 +40,9 @@ Passing failures (a block, a network error) are never recorded.
 Staying under YouTube's rate limit: playlist fetches are spaced by a pause
 that varies at random around its average (``--pause``), and every request
 — transcript, title, playlist listing — can go through a proxy
-(``--proxy``), such as a rotating residential one.
+(``--proxy``), such as a rotating residential one. Through a proxy, every
+request opens its own connection, which is what makes a rotating proxy
+change IP, and a refused or failed video is tried again a few times.
 """
 
 import json
@@ -77,8 +79,21 @@ except ImportError:
 
 try:
     from youtube_transcript_api.proxies import GenericProxyConfig
+
+    class RotatingProxyConfig(GenericProxyConfig):
+        """A proxy whose connections are closed after each request.
+
+        A rotating proxy picks an IP per connection: kept alive, as
+        ``GenericProxyConfig`` does, one connection means one IP for a whole
+        playlist. Retries are left to :func:`_fetch_transcript`: the
+        library's own turn a repeated 429 into a plain network error.
+        """
+
+        @property
+        def prevent_keeping_connections_alive(self) -> bool:
+            return True
 except ImportError:
-    GenericProxyConfig = None
+    RotatingProxyConfig = None
 
 try:
     # youtube-transcript-api talks to YouTube through requests.
@@ -145,9 +160,16 @@ PAUSE_JITTER = 0.5
 # Proxy URL schemes accepted by --proxy. SOCKS would need PySocks.
 PROXY_SCHEMES = ("http", "https")
 
-# Printed when YouTube blocks the IP.
+# How many times a video is tried through a proxy before giving up: with a
+# rotating one, each attempt comes from another IP. Without a proxy the IP
+# would be the same, so there is a single attempt.
+PROXY_ATTEMPTS = 5
+
+# Printed when YouTube blocks the IP, without and with a proxy.
 _BLOCKED_HINT = ("To avoid it: a longer --pause between videos, --max-pages to "
                  "spread a playlist over several runs, or --proxy.")
+_BLOCKED_PROXY_HINT = ("Check that the proxy is a rotating residential one: fixed and "
+                       "datacenter IPs are often blocked already.")
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _YOUTUBE_HOSTS = {
@@ -444,7 +466,7 @@ def _new_api(proxy: str = None):
     if YouTubeTranscriptApi is None:
         raise SystemExit("youtube-transcript-api is missing: run ./install.sh to install dependencies.")
     if proxy:
-        return YouTubeTranscriptApi(proxy_config=GenericProxyConfig(http_url=proxy, https_url=proxy))
+        return YouTubeTranscriptApi(proxy_config=RotatingProxyConfig(http_url=proxy, https_url=proxy))
     return YouTubeTranscriptApi()
 
 
@@ -457,6 +479,28 @@ def _remember_unavailable(manifest: dict, output_dir: Path, video_id: str, reaso
     """Record a video without transcript in the manifest, and save it."""
     record_unavailable(manifest, watch_url(video_id), reason)
     save_manifest(output_dir, manifest)
+
+
+def _fetch_transcript(video_id: str, api, proxy: str = None):
+    """Return a video's transcript and its lines, retrying through a proxy.
+
+    Through a proxy, a block or a network failure may come from the IP of
+    the moment: the video is tried up to ``PROXY_ATTEMPTS`` times. Failures
+    that belong to the video are raised at once.
+
+    Returns:
+        A ``(transcript, fetched lines)`` tuple.
+    """
+    attempts = PROXY_ATTEMPTS if proxy else 1
+    for attempt in range(1, attempts + 1):
+        try:
+            transcript = pick_transcript(api.list(video_id))
+            return transcript, transcript.fetch()
+        except (*_BLOCKING_ERRORS, ProxyError, RequestException) as exc:
+            if attempt == attempts:
+                raise
+            print(f"  attempt {attempt}/{attempts} failed ({type(exc).__name__}), "
+                  "trying again through the proxy")
 
 
 def _fetch_and_write(video_id: str, output_dir: Path, manifest: dict, api, proxy: str = None) -> Path:
@@ -474,10 +518,10 @@ def _fetch_and_write(video_id: str, output_dir: Path, manifest: dict, api, proxy
             refuses the request.
     """
     try:
-        transcript = pick_transcript(api.list(video_id))
-        fetched = transcript.fetch()
+        transcript, fetched = _fetch_transcript(video_id, api, proxy)
     except _BLOCKING_ERRORS as exc:
-        raise TranscriptError(f"YouTube is blocking requests from this IP ({type(exc).__name__})", blocked=True) from exc
+        source = f"the proxy, {PROXY_ATTEMPTS} attempts" if proxy else "this IP"
+        raise TranscriptError(f"YouTube is blocking requests from {source} ({type(exc).__name__})", blocked=True) from exc
     except _PERMANENT_ERRORS as exc:
         reason = getattr(exc, "cause", "") or type(exc).__name__
         _remember_unavailable(manifest, output_dir, video_id, reason)
@@ -555,7 +599,7 @@ def save_transcript(url: str, output_dir: Path, resume: bool = True, api=None, p
         return _fetch_and_write(video_id, output_dir, manifest, api, proxy)
     except TranscriptError as exc:
         if exc.blocked:
-            raise SystemExit(f"No transcript for {video_id}: {exc}. {_BLOCKED_HINT}") from exc
+            raise SystemExit(f"No transcript for {video_id}: {exc}. {_BLOCKED_PROXY_HINT if proxy else _BLOCKED_HINT}") from exc
         raise SystemExit(f"No transcript for {video_id}: {exc}") from exc
 
 
@@ -718,9 +762,9 @@ def save_playlist(
             print(f"  no transcript: {exc}")
             if exc.blocked:
                 report["stopped"] = True
-                print("Stopping: YouTube is refusing requests from this IP. "
+                print(f"Stopping: YouTube is refusing requests from {'the proxy' if proxy else 'this IP'}. "
                       "Run the same command later; saved videos will be skipped. "
-                      + _BLOCKED_HINT)
+                      + (_BLOCKED_PROXY_HINT if proxy else _BLOCKED_HINT))
                 break
 
     print(

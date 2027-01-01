@@ -304,7 +304,10 @@ through long playlists:
 
   To always use it, set `youtube.proxy` in the config (`--proxy ""` turns
   it off for one run). Messages show only `host:port`, never the password.
-  An unreachable proxy stops the run with an error.
+  Each request opens a new connection, so a rotating proxy gives it another
+  IP. A video that is refused, or fails on a network error, is tried up to
+  5 times through the proxy before giving up; after 5 blocks, or if the
+  proxy stays unreachable, the run stops with an error.
 
 **No duplicates:** a note is named after its video ID, so a video whose
 `<video-id>.md` is already in the directory is skipped — whether it came
@@ -558,6 +561,15 @@ Known gaps with the application contract (`apps/SPECS.md`), on purpose for now:
 ---
 
 ## Changelog
+
+### v0.6.1 — 2027-01-01 — Proxy rotation
+- Fixed `--proxy` with a rotating proxy: the connection was kept open from
+  one video to the next, and so was the IP. Each request now opens its own
+- Through a proxy, a video that is blocked or fails on a network error is
+  tried up to 5 times instead of stopping the run at the first refusal
+- When the proxy itself is blocked, the message says so and suggests a
+  rotating residential one
+- TDD: 5 new tests written and passing (202 total)
 
 ### v0.6.0 — 2026-12-31 — Avoiding YouTube blocks
 - Added `--pause SECONDS` (`--yt` with a playlist): average pause between two

@@ -178,7 +178,7 @@ class TestVersion(unittest.TestCase):
             build_parser().parse_args(["--version"])
         self.assertEqual(ctx.exception.code, 0)
         self.assertEqual(out.getvalue().strip(), f"doublefinger {__version__}")
-        self.assertEqual(__version__, "0.6.0")
+        self.assertEqual(__version__, "0.6.1")
 
 if __name__ == "__main__":
     unittest.main()

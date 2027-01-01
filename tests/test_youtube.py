@@ -363,11 +363,19 @@ class TestPauseAndProxy(unittest.TestCase):
         api_class = mock.MagicMock()
         config_class = mock.MagicMock()
         with mock.patch.object(youtube, "YouTubeTranscriptApi", api_class), \
-             mock.patch.object(youtube, "GenericProxyConfig", config_class):
+             mock.patch.object(youtube, "RotatingProxyConfig", config_class):
             youtube._new_api("http://proxy.example:3128")
         config_class.assert_called_once_with(http_url="http://proxy.example:3128",
                                              https_url="http://proxy.example:3128")
         api_class.assert_called_once_with(proxy_config=config_class.return_value)
+
+    def test_proxy_connections_are_not_kept_alive(self):
+        from doublefinger import youtube
+        if youtube.RotatingProxyConfig is None:
+            self.skipTest("youtube-transcript-api not installed")
+        config = youtube.RotatingProxyConfig(http_url="http://p.example:8080")
+        self.assertTrue(config.prevent_keeping_connections_alive)
+        self.assertEqual(config.to_requests_dict()["https"], "http://p.example:8080")
 
     def test_video_info_fetched_through_the_proxy(self):
         from doublefinger.youtube import fetch_video_info
@@ -597,6 +605,52 @@ class TestSavePlaylist(unittest.TestCase):
         self.assertEqual(report["saved"], [OTHER_ID])
         self.assertEqual(report["failed"][0][0], VIDEO_ID)
         self.assertIsNone(self._unavailable(VIDEO_ID))
+
+    def _save_failing(self, failures, error="_BLOCKING_ERRORS", **kwargs):
+        """Save two videos; the first ``failures`` requests are refused."""
+        from doublefinger import youtube
+
+        class Refused(Exception):
+            pass
+
+        good = _api_for()
+        outcomes = iter([True] * failures)
+
+        def answer(video_id):
+            if next(outcomes, False):
+                raise Refused()
+            return good.list(video_id)
+
+        api = mock.MagicMock()
+        api.list.side_effect = answer
+        value = (Refused,) if error == "_BLOCKING_ERRORS" else Refused
+        with mock.patch.object(youtube, error, value):
+            return self._save([VIDEO_ID, OTHER_ID], api, **kwargs), api
+
+    def test_refused_video_tried_again_through_the_proxy(self):
+        for error in ("_BLOCKING_ERRORS", "ProxyError", "RequestException"):
+            with self.subTest(error=error):
+                report, api = self._save_failing(2, error, proxy="http://p.example:8080", resume=False)
+                self.assertEqual(report["saved"], [VIDEO_ID, OTHER_ID])
+                self.assertEqual(api.list.call_count, 4)
+
+    def test_proxy_blocked_on_every_attempt_stops_the_run(self):
+        from doublefinger.youtube import PROXY_ATTEMPTS
+        report, api = self._save_failing(99, proxy="http://p.example:8080")
+        self.assertTrue(report["stopped"])
+        self.assertEqual(api.list.call_count, PROXY_ATTEMPTS)
+        printed = " ".join(str(c.args[0]) for c in print.call_args_list if c.args)
+        self.assertIn("rotating residential", printed)
+
+    def test_no_second_attempt_without_a_proxy(self):
+        report, api = self._save_failing(1)
+        self.assertTrue(report["stopped"])
+        self.assertEqual(api.list.call_count, 1)
+
+    def test_permanent_failure_not_tried_again_through_the_proxy(self):
+        api = _api_for(gone={VIDEO_ID})
+        self._save([VIDEO_ID], api, proxy="http://p.example:8080")
+        self.assertEqual(api.calls, [VIDEO_ID])
 
     def test_blocked_message_suggests_pause_and_proxy(self):
         self._save([VIDEO_ID, OTHER_ID], _api_for(blocked=(VIDEO_ID,)))
