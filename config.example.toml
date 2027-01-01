@@ -1,0 +1,53 @@
+# Example configuration for doublefinger.
+#
+# The file doublefinger reads is ~/.config/doublefinger/config.toml. It is
+# created with these same defaults on first run. To start from this example
+# instead (this overwrites your current settings):
+#
+#   cp config.example.toml ~/.config/doublefinger/config.toml
+#
+# Every key is optional: a missing one takes the default shown here.
+# Command-line flags always win over this file.
+
+[output]
+# Where crawls are saved, each in its own sub-directory (com.example.docs).
+# `list` and `merge` look for crawls here too.
+#   "."            the directory doublefinger is run from (default)
+#   "~/Downloads"  always the same place, wherever you run it from
+# For one run: -o PATH, which writes the files directly into PATH.
+base_dir = "."
+
+[crawl]
+# Maximum number of pages per crawl, or of videos fetched from a playlist
+# with --yt. 0 means no limit.
+# For one run: --max-pages N.
+default_max_pages = 0
+
+# Output format. Markdown is the only one: leave it as is.
+default_format = "markdown"
+
+# Only used by `crawl --yt`.
+[youtube]
+# Average number of seconds between two videos of a playlist. Each pause is
+# drawn at random within +/- 50% of it: 3.0 gives 1.5 to 4.5 seconds. Raise
+# it (e.g. 20.0) if YouTube blocks your IP. 0 means no pause.
+# For one run: --pause SECONDS.
+pause = 3.0
+
+# Proxy for every request to YouTube. Empty means a direct connection.
+# Format: "http://[user:password@]host:port" (or https://). The port is
+# required and SOCKS is not supported.
+#
+# Use a rotating residential proxy: fixed and datacenter IPs are often
+# blocked already. Example with a Webshare "Residential" plan, where the
+# "-rotate" suffix asks for a new IP on each connection:
+#
+#   proxy = "http://USERNAME-rotate:PASSWORD@p.webshare.io:80"
+#
+# Percent-encode special characters in the password (@ is %40, : is %3A,
+# / is %2F). Once a password is in your own file, keep it private:
+#
+#   chmod 600 ~/.config/doublefinger/config.toml
+#
+# For one run: --proxy URL, or --proxy "" to connect directly.
+proxy = ""

@@ -17,6 +17,7 @@ A CLI wrapper around [Crawl4AI](https://github.com/unclecode/crawl4ai) that craw
 ```
 doublefinger/                 # repository
 ├── pyproject.toml            # package metadata, dependencies, `doublefinger` console script
+├── config.example.toml      # every setting, with comments
 ├── install.sh                # the only installer: venv, package, ~/.local/bin link
 ├── run_tests.sh              # test runner, with the venv's interpreter
 ├── doublefinger/             # the package
@@ -51,6 +52,7 @@ in the `linux` scripts repository); the gaps left are listed under
 Config file: `~/.config/doublefinger/config.toml`
 
 Created automatically with defaults on first run.
+[`config.example.toml`](config.example.toml) explains every setting in comments.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -528,7 +530,7 @@ To run the command from the checkout without reinstalling:
 
 | File | Covers |
 |------|--------|
-| `tests/test_config.py` | Config creation with defaults, reading existing config, tilde expansion in `base_dir`, default `base_dir` following the current directory, `crawl` output directory with and without `-o`/`--output-dir`, malformed TOML error handling, CLI flag overrides, console script declared in `pyproject.toml` points at a callable, `python -m doublefinger` runs the same `main`, `--version` |
+| `tests/test_config.py` | Config creation with defaults, reading existing config, tilde expansion in `base_dir`, `config.example.toml` in step with the defaults, default `base_dir` following the current directory, `crawl` output directory with and without `-o`/`--output-dir`, malformed TOML error handling, CLI flag overrides, console script declared in `pyproject.toml` points at a callable, `python -m doublefinger` runs the same `main`, `--version` |
 | `tests/test_outputs.py` | URL normalization (slash, case, port, fragment, tracking params, query sorting), output directory name derivation (5 URL cases), per-page filename derivation including query and long-name truncation, directory creation, `list` metadata |
 | `tests/test_manifest.py` | Manifest save/load round-trip, content hashing, corrupt and malformed manifest handling, recorded-page checks against files on disk, exclusion from `list` counts, `unavailable` records (round-trip, old manifests without the section, malformed section, cleared when the page is saved) |
 | `tests/test_merge.py` | `unavailable` records kept from sources and destination, dropped when a merged page covers them; directory resolution by name or path, de-duplication by URL and by content hash, recency arbitration, filename conflict renaming, manifest-less directories, destination preservation, dry run, source immutability, error cases, CLI parsing |

@@ -56,6 +56,12 @@ class TestConfigDefaults(unittest.TestCase):
                     self.assertEqual(cfg["output"]["base_dir"], str(workdir))
             os.chdir(previous)
 
+    def test_example_file_matches_the_defaults(self):
+        from doublefinger.config import DEFAULT_CONFIG, tomllib
+        example = Path(__file__).resolve().parent.parent / "config.example.toml"
+        self.assertEqual(tomllib.loads(example.read_text(encoding="utf-8")),
+                         tomllib.loads(DEFAULT_CONFIG))
+
     def test_youtube_defaults_when_section_missing(self):
         from doublefinger.config import load_config
         with tempfile.TemporaryDirectory() as tmpdir:
