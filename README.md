@@ -284,8 +284,19 @@ in the background.
 
 YouTube refuses requests from an IP that sends too many of them
 (`IpBlocked`, `RequestBlocked`). The run then stops; the videos saved so
-far are kept, and the same command later picks up where it ended. To get
-through long playlists:
+far are kept, and the same command later picks up where it ended.
+
+**Use a VPN or a proxy for playlists**, so that a block hits their IP and
+not your own. Blocks can come after some 30 videos in a row, and last
+hours to days.
+
+- **A VPN** is the simplest: turn it on before running doublefinger, there
+  is nothing to configure. If its IP is blocked too, as shared VPN IPs
+  sometimes are, switch to another server and run the same command again.
+- **A rotating residential proxy** (`--proxy`, below) changes IP by itself,
+  which suits long playlists better.
+
+Either way, keep a pause between videos. To get through long playlists:
 
 - **`--pause SECONDS`** spaces the videos further apart. Each pause is drawn
   at random between half and one and a half times the value, since evenly
