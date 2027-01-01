@@ -311,6 +311,28 @@ through long playlists:
   5 times through the proxy before giving up; after 5 blocks, or if the
   proxy stays unreachable, the run stops with an error.
 
+**Recommended settings after a block**, in
+`~/.config/doublefinger/config.toml`:
+
+```toml
+[youtube]
+pause = 20.0
+proxy = ""    # or "http://USERNAME-rotate:PASSWORD@p.webshare.io:80"
+```
+
+A block usually lifts by itself after some hours to a day or more. Wait,
+try a single video, then go on in small batches (`--max-pages 15`).
+
+**Keeping the proxy password safe:**
+
+- Write it only in `~/.config/doublefinger/config.toml`, never in
+  `config.example.toml`, which is committed to Git. A password given to
+  `--proxy` stays in the shell history.
+- Make the file readable by you alone:
+  `chmod 600 ~/.config/doublefinger/config.toml`
+- Percent-encode special characters in the password: `@` is `%40`, `:` is
+  `%3A`, `/` is `%2F`.
+
 **No duplicates:** a note is named after its video ID, so a video whose
 `<video-id>.md` is already in the directory is skipped — whether it came
 from a single `--yt` run, from another playlist, or was put there by hand.
