@@ -9,6 +9,20 @@ from unittest import mock
 
 VIDEO_ID = "dQw4w9WgXcQ"
 
+_ip_patcher = mock.patch("doublefinger.youtube.outgoing_ip", return_value="192.0.2.7")
+
+
+def setUpModule():
+    """Keep the outgoing IP lookup off the network."""
+    from doublefinger import youtube
+    global real_outgoing_ip
+    real_outgoing_ip = youtube.outgoing_ip
+    _ip_patcher.start()
+
+
+def tearDownModule():
+    _ip_patcher.stop()
+
 
 def _snippet(text, start):
     return SimpleNamespace(text=text, start=start, duration=2.0)
@@ -343,6 +357,48 @@ class TestYoutubeCli(unittest.TestCase):
             save.assert_not_called()
 
 
+class TestOutgoingIp(unittest.TestCase):
+    def _lookup(self, *answers, proxy=None):
+        """Look the IP up; each source gives an answer (bytes) or an error."""
+        effects = []
+        for answer in answers:
+            if isinstance(answer, bytes):
+                response = mock.MagicMock()
+                response.__enter__.return_value.read.return_value = answer
+                answer = response
+            effects.append(answer)
+        with mock.patch("doublefinger.youtube.urlopen", side_effect=effects) as direct, \
+             mock.patch("doublefinger.youtube.build_opener") as build:
+            build.return_value.open.side_effect = effects
+            ip = real_outgoing_ip(proxy)
+        return ip, direct, build.return_value.open
+
+    def test_ip_as_google_sees_it(self):
+        ip, direct, _ = self._lookup(b"192.0.2.1 => ams17s04 (192.0.2.0/27)\n")
+        self.assertEqual(ip, "192.0.2.1")
+        self.assertEqual(direct.call_count, 1)
+
+    def test_second_source_when_the_first_fails(self):
+        for first in (OSError("down"), b"<html>changed</html>", b"nonsense => x"):
+            with self.subTest(first=first):
+                self.assertEqual(self._lookup(first, b"fl=1\nip=2001:db8::1\nts=2\n")[0], "2001:db8::1")
+
+    def test_unknown_when_every_source_fails(self):
+        self.assertEqual(self._lookup(OSError(), OSError())[0], "unknown")
+
+    def test_asked_through_the_proxy(self):
+        ip, direct, proxied = self._lookup(b"192.0.2.9 => x", proxy="http://p.example:8080")
+        self.assertEqual(ip, "192.0.2.9")
+        direct.assert_not_called()
+        proxied.assert_called_once()
+
+    def test_printed_when_a_run_starts(self):
+        from doublefinger.youtube import save_youtube
+        with mock.patch("doublefinger.youtube.save_transcript"), mock.patch("builtins.print") as out:
+            save_youtube(VIDEO_ID, Path("unused"))
+        out.assert_any_call("Outgoing IP: 192.0.2.7")
+
+
 class TestPauseAndProxy(unittest.TestCase):
     def test_pause_varies_within_half_of_the_average(self):
         from doublefinger.youtube import pause_duration
@@ -655,6 +711,7 @@ class TestSavePlaylist(unittest.TestCase):
     def test_blocked_message_suggests_pause_and_proxy(self):
         self._save([VIDEO_ID, OTHER_ID], _api_for(blocked=(VIDEO_ID,)))
         printed = " ".join(str(c.args[0]) for c in print.call_args_list if c.args)
+        self.assertIn("192.0.2.7", printed)
         self.assertIn("--pause", printed)
         self.assertIn("--proxy", printed)
 

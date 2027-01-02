@@ -291,10 +291,17 @@ not your own. Blocks can come after some 30 videos in a row, and last
 hours to days.
 
 - **A VPN** is the simplest: turn it on before running doublefinger, there
-  is nothing to configure. If its IP is blocked too, as shared VPN IPs
-  sometimes are, switch to another server and run the same command again.
+  is nothing to configure. Its IPs are shared and usually belong to
+  datacenters, so some are blocked before you use them: switch to another
+  server, preferably in another country, and run the same command again.
 - **A rotating residential proxy** (`--proxy`, below) changes IP by itself,
   which suits long playlists better.
+
+**Check the outgoing IP**: every `--yt` run starts with a line such as
+`Outgoing IP: 192.0.2.7`, and a block message repeats it. If it has not
+changed after switching VPN server, the VPN is not carrying the traffic. It
+is the IP Google sees, or Cloudflare if Google does not answer. Nothing else
+can carry a block over: each run uses a new connection and no cookies.
 
 Either way, keep a pause between videos. To get through long playlists:
 
@@ -596,6 +603,12 @@ Known gaps with the application contract (`apps/SPECS.md`), on purpose for now:
 ---
 
 ## Changelog
+
+### v0.7.0 — 2027-01-02 — Outgoing IP
+- `--yt` prints the outgoing IP when a run starts, and again when YouTube
+  blocks it, to check that a VPN or a proxy is really used
+- The block message suggests another VPN server
+- TDD: 5 new tests written and passing (208 total)
 
 ### v0.6.1 — 2027-01-01 — Proxy rotation
 - Fixed `--proxy` with a rotating proxy: the connection was kept open from

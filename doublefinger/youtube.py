@@ -43,13 +43,19 @@ that varies at random around its average (``--pause``), and every request
 (``--proxy``), such as a rotating residential one. Through a proxy, every
 request opens its own connection, which is what makes a rotating proxy
 change IP, and a refused or failed video is tried again a few times.
+
+The outgoing IP is printed when a run starts and when YouTube blocks it, so
+that a change of VPN server can be checked. Nothing is kept between two
+runs: each one starts with a new connection and no cookies.
 """
 
+import ipaddress
 import json
 import random
 import re
 import time
 from datetime import date
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -167,7 +173,8 @@ PROXY_ATTEMPTS = 5
 
 # Printed when YouTube blocks the IP, without and with a proxy.
 _BLOCKED_HINT = ("To avoid it: a longer --pause between videos, --max-pages to "
-                 "spread a playlist over several runs, or --proxy.")
+                 "spread a playlist over several runs, or --proxy. With a VPN, try "
+                 "another server and check that the IP changed.")
 _BLOCKED_PROXY_HINT = ("Check that the proxy is a rotating residential one: fixed and "
                        "datacenter IPs are often blocked already.")
 
@@ -262,6 +269,41 @@ def watch_url(video_id: str) -> str:
     return normalize_url(f"https://www.youtube.com/watch?v={video_id}")
 
 
+# Pages that answer with the caller's IP. Google's comes first: it is the IP
+# YouTube sees, even when a VPN only carries part of the traffic.
+_IP_SOURCES = (
+    ("https://redirector.googlevideo.com/report_mapping?di=no", re.compile(r"^(\S+) =>")),
+    ("https://www.cloudflare.com/cdn-cgi/trace", re.compile(r"^ip=(\S+)", re.MULTILINE)),
+)
+
+
+def _opener(proxy: str = None):
+    """Return the function that opens URLs, through ``proxy`` when given."""
+    if proxy:
+        return build_opener(ProxyHandler({"http": proxy, "https": proxy})).open
+    return urlopen
+
+
+def outgoing_ip(proxy: str = None, timeout: float = 5) -> str:
+    """Return the public IP requests come from, or "unknown".
+
+    Args:
+        proxy: Proxy URL to ask through; ``None`` connects directly. A
+            rotating proxy may use another IP for the next request.
+        timeout: Seconds before each source is abandoned.
+    """
+    open_url = _opener(proxy)
+    for url, pattern in _IP_SOURCES:
+        try:
+            with open_url(url, timeout=timeout) as response:
+                match = pattern.search(response.read(4096).decode("utf-8", "replace"))
+            if match:
+                return str(ipaddress.ip_address(match.group(1)))
+        except (OSError, HTTPException, ValueError):
+            continue
+    return "unknown"
+
+
 def fetch_video_info(video_id: str, timeout: float = 10, proxy: str = None) -> dict:
     """Return the video's title and channel from YouTube's oEmbed endpoint.
 
@@ -278,13 +320,8 @@ def fetch_video_info(video_id: str, timeout: float = 10, proxy: str = None) -> d
     """
     query = urlencode({"url": f"https://www.youtube.com/watch?v={video_id}", "format": "json"})
     url = f"{_OEMBED_URL}?{query}"
-    if proxy:
-        opener = build_opener(ProxyHandler({"http": proxy, "https": proxy}))
-        open_url = opener.open
-    else:
-        open_url = urlopen
     try:
-        with open_url(url, timeout=timeout) as response:
+        with _opener(proxy)(url, timeout=timeout) as response:
             data = json.load(response)
     except (URLError, OSError, ValueError):
         return {}
@@ -520,7 +557,7 @@ def _fetch_and_write(video_id: str, output_dir: Path, manifest: dict, api, proxy
     try:
         transcript, fetched = _fetch_transcript(video_id, api, proxy)
     except _BLOCKING_ERRORS as exc:
-        source = f"the proxy, {PROXY_ATTEMPTS} attempts" if proxy else "this IP"
+        source = f"the proxy, {PROXY_ATTEMPTS} attempts" if proxy else f"this IP, {outgoing_ip()}"
         raise TranscriptError(f"YouTube is blocking requests from {source} ({type(exc).__name__})", blocked=True) from exc
     except _PERMANENT_ERRORS as exc:
         reason = getattr(exc, "cause", "") or type(exc).__name__
@@ -804,6 +841,9 @@ def save_youtube(
     """
     if proxy:
         print(f"Through proxy {describe_proxy(proxy)}")
+        print(f"Outgoing IP: {outgoing_ip(proxy)} (a rotating proxy changes it on each request)")
+    else:
+        print(f"Outgoing IP: {outgoing_ip()}")
     if extract_playlist_id(url):
         report = save_playlist(url, output_dir, resume=resume, max_videos=max_videos,
                                pause=pause, proxy=proxy)
