@@ -286,16 +286,20 @@ YouTube refuses requests from an IP that sends too many of them
 (`IpBlocked`, `RequestBlocked`). The run then stops; the videos saved so
 far are kept, and the same command later picks up where it ended.
 
-**Use a VPN or a proxy for playlists**, so that a block hits their IP and
-not your own. Blocks can come after some 30 videos in a row, and last
-hours to days.
+**Which connection to use:**
 
-- **A VPN** is the simplest: turn it on before running doublefinger, there
-  is nothing to configure. Its IPs are shared and usually belong to
-  datacenters, so some are blocked before you use them: switch to another
-  server, preferably in another country, and run the same command again.
-- **A rotating residential proxy** (`--proxy`, below) changes IP by itself,
-  which suits long playlists better.
+- **Your home connection**, gently, is the best start: batches of 15 videos
+  (`--max-pages 15`), a pause of 20 seconds, a few hours between batches.
+  Blocks can come after some 30 videos in a row, and last hours to days.
+- **A rotating residential proxy** (`--proxy`, below) suits large volumes:
+  it changes IP by itself, and a block does not hit your own.
+- **A VPN** keeps a block away from your own IP, but its shared IPs are
+  often refused from the start ("Sign in to confirm you're not a bot",
+  reported as `RequestBlocked`). In January 2027, three Proton VPN servers
+  in three countries were refused while a home connection worked.
+
+A single video is not a reliable test: YouTube may serve a very popular one
+to an IP it refuses for the others.
 
 **Check the outgoing IP**: every `--yt` run starts with a line such as
 `Outgoing IP: 192.0.2.7`, and a block message repeats it. If it has not
